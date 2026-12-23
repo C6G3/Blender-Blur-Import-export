@@ -35,6 +35,8 @@ import numpy as np
 NULL = 0xFFFFFFFF
 LIST, STRIP, POINTS = 0, 1, 2   # geometry record w[2]
 EMPTY_MIN = 0x7FFFFFFF
+SMALLEST = 3                    # what fill_empty() puts into a buffer: one triangle's worth
+INDEX_SIZE = {0: 2, 1: 4}       # bytes per index, by an index buffer's format
 
 FLOAT3, FLOAT4, HALF2, HALF4, UBYTE4, UBYTE4N = 6, 7, 8, 9, 10, 11
 TYPE_SIZE = {FLOAT3: 12, FLOAT4: 16, HALF2: 4, HALF4: 8, UBYTE4: 4, UBYTE4N: 4}
@@ -548,6 +550,28 @@ def remove_part(part):
     for r in part.record["ranges"]:
         r["r"] = [r["r"][0], 0, EMPTY_MIN, 0]
     part.lods = [list(r["r"]) for r in part.record["ranges"]]
+
+
+def fill_empty(scene):
+    """Puts a few zeros into every vertex and index buffer that holds nothing; returns how many.
+
+    rebuild() leaves a buffer empty when the last part drawn from it is gone. Blur asks Direct3D
+    for a buffer of the stored size, Direct3D refuses a size of zero, and the game stops as soon
+    as it shows the model (none of its own models has an empty buffer). Nothing draws the zeros
+    and every buffer keeps its number. Call it last: a part added afterwards would go behind them
+    and leave a gap in the index buffer."""
+    filled = 0
+    for package in scene["packages"]:
+        for level in package["levels"]:
+            for kind in ("vb", "ib"):
+                for buffer in (level.get(kind) or {}).get("items", []):
+                    if buffer["count"]:
+                        continue
+                    size = buffer["stride"] if kind == "vb" else INDEX_SIZE[buffer["format"]]
+                    buffer["count"] = SMALLEST
+                    buffer["blob"]["data"] = bytes(SMALLEST * size)
+                    filled += 1
+    return filled
 
 
 def templates(scene, effect):

@@ -50,7 +50,9 @@ The format knowledge comes from [26Viewer](https://github.com/C6G3/26Viewer)
     mesh is one part of the model; its faces become that part's new geometry: move, add
     or delete vertices and faces, re-UV, repaint vertex colours. Moving a part or its
     element's empty moves the part. **Deleting a mesh object** (or leaving a slot with no
-    faces) removes its parts from the model. **Putting a mesh under another element's
+    faces) removes its parts from the model, even when nothing of their kind is left on it
+    (before 0.2.3 the game crashed when it showed such a model; export it again, or import
+    the old export and export that). **Putting a mesh under another element's
     empty** (e.g. a mirror under `e_door_right`) moves its parts to that element, so they
     move with it in the game. Only parts you didn't import at all (detail levels or shadow
     hulls left out at import) stay as they were. Edits still in Edit Mode are included;

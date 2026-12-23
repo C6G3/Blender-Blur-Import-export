@@ -6,7 +6,9 @@ For each model, every part is "edited" with its own geometry (its vertices and
 its triangles, decoded from the file), the buffers are rebuilt, the scene is
 written, put back into the model and read again. A model passes when every
 part then draws the same triangles with the same vertex bytes at every level
-of detail. Also checks the strip maker on random triangle lists.
+of detail. Then every part on its smallest vertex buffer is removed: no buffer
+may be left with nothing in it (the game stops at one), and the other parts
+still draw the same. Also checks the strip maker on random triangle lists.
 """
 
 import collections
@@ -44,6 +46,38 @@ def edit_of(s, p):
     return parts.Edit(raw[p.base:p.base + span].copy(), lods)
 
 
+def empty_buffers(s):
+    return sum(not buffer["count"] for package in s["packages"] for level in package["levels"]
+               for kind in ("vb", "ib") for buffer in (level.get(kind) or {}).get("items", []))
+
+
+def check_removed(data, path):
+    """Everything on the smallest vertex buffer removed, as deleting those meshes in Blender does."""
+    s = scene.read(data, path[-1].payload_offset, path[-1].offset + path[-1].size)
+    if empty_buffers(s):
+        return "the original has a buffer with nothing in it"
+    ps = [p for p in parts.parts(s) if p.vb is not None]
+    ref = min((p.vb for p in ps), key=lambda r: (parts.vertex_buffer(s, r)["count"], r))
+    stride = parts.vertex_buffer(s, ref)["stride"]
+    gone = {p.key for p in ps if p.vb == ref}
+    before = {p.key: [drawn(s, p, i) for i in range(len(p.lods))] for p in ps if p.key not in gone}
+    parts.rebuild(s, {key: parts.Edit(np.zeros((0, stride), np.uint8), [None]) for key in gone})
+    if not parts.fill_empty(s):
+        return "nothing became empty"
+    new = chunks.replace_payload(data, path, scene.write(s))
+    path2 = chunks.find_path(chunks.parse(new), "Scene")
+    s2 = scene.read(new, path2[-1].payload_offset, path2[-1].offset + path2[-1].size)
+    if empty_buffers(s2):
+        return "a buffer is left with nothing in it"
+    for p in parts.parts(s2):
+        if p.key in gone and any(count for _start, count, _lo, _n in p.lods):
+            return f"part {p.key} was removed but still draws"
+        for i, tris in enumerate(before.get(p.key, [])):
+            if drawn(s2, p, i) != tris:
+                return f"part {p.key} level {i} draws differently after others were removed"
+    return None
+
+
 def check(data):
     root = chunks.parse(data)
     path = chunks.find_path(root, "Scene") if root else []
@@ -70,7 +104,7 @@ def check(data):
         for i, tris in enumerate(old):
             if drawn(s2, p, i) != tris:
                 return f"part {key} level {i} draws differently"
-    return None
+    return check_removed(data, path)
 
 
 def check_strips(rng):

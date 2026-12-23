@@ -9,6 +9,7 @@ every one of them arrives (nothing falls back to the original).
 4. Two parts sharing material values, one given a different material: each keeps its own.
 5. Collision: a hull scaled, a hull deleted, a body moved.
 6. Detail levels imported, one level's mesh deleted: only that level goes.
+7. Every mesh drawn from one vertex buffer deleted: no buffer is left with nothing in it.
 The result must read back and import again.
 """
 
@@ -100,6 +101,12 @@ def gaps(s):
             at = max(at, start + count)
         bad += at != parts.index_buffer(s, ref)["count"]
     return bad
+
+
+def empty_buffers(s):
+    """Vertex and index buffers with nothing in them (the game stops when it shows such a model)."""
+    return sum(not buffer["count"] for package in s["packages"] for level in package["levels"]
+               for kind in ("vb", "ib") for buffer in (level.get(kind) or {}).get("items", []))
 
 
 def main():
@@ -224,6 +231,28 @@ def main():
         s = read_scene(out)
         check("deleted LOD1 mesh: level 1 not drawn", all(not drawn(s, k, 1) for k in keys))
         check("deleted LOD1 mesh: level 0 unchanged", all(drawn(s, k, 0) == drawn(original, k, 0) for k in keys))
+
+    # 7. nothing left on one vertex buffer
+    clear()
+    bpy.ops.import_scene.blur_model(filepath=path, collisions=False)
+    meshes = {}
+    for obj in bpy.data.objects:
+        if obj.type == "MESH" and "blur_parts" in obj:
+            for key in str(obj["blur_parts"]).split(";"):
+                meshes.setdefault(key, set()).add(obj.name)
+    on_buffer = {}
+    for p in parts.parts(original):
+        if p.vb is not None:
+            on_buffer.setdefault(p.vb, set()).add(p.key)
+    keys = min((k for k in on_buffer.values() if k <= set(meshes)), key=len)
+    for name in set().union(*(meshes[k] for k in keys)):
+        bpy.data.objects.remove(bpy.data.objects[name])
+    out = os.path.join(out_dir, "emptied.model")
+    export(mod, path, out)
+    s = read_scene(out)
+    check(f"every mesh on one vertex buffer deleted: its {len(keys)} part(s) not drawn",
+          not any(drawn(s, k) for k in keys))
+    check("no buffer is left with nothing in it", empty_buffers(s) == 0)
     print("FAILED:", failed if failed else "none")
 
 

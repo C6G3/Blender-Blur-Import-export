@@ -514,6 +514,7 @@ def export_model(context, root, source, out_path):
         for record, mat, where in made:
             part = next(p for p in now if p.record is record)
             _apply_materials(sd, {part.key: part}, {part.key: (mat, where, 0)}, model_path, notes, new_textures)
+        parts.fill_empty(sd.scene)      # last: the game stops at a buffer with nothing in it
         out = chunks.replace_payload(data, sd.path, scene.write(sd.scene))
         coll_payload, coll_summary = _export_collision(data, root, objects, depsgraph, notes)
         if coll_payload is not None:
