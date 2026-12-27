@@ -1,6 +1,6 @@
 """Reads every .model in Blur's archives and prints totals (a check of the reader).
 
-    python tools/check_all_models.py F:/Games/BLUR [path to 26Viewer/tools/research]
+    python tools/check_all_models.py <game folder> [path to 26Viewer/tools/research]
 
 Needs 26Viewer's research pak reader (tools/research/blur_pak.py) to open the
 .pak archives. Prints models read, failures and level-0 triangles (no shadow
@@ -16,7 +16,9 @@ from blur import model  # noqa: E402
 
 
 def main():
-    game = sys.argv[1] if len(sys.argv) > 1 else "F:/Games/BLUR"
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    game = sys.argv[1]
     research = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "..", "..",
                                                                      "26Viewer", "tools", "research")
     sys.path.insert(0, research)

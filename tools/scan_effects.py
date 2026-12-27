@@ -1,6 +1,6 @@
 """Collects every Blur effect's passes, inputs and typical values from the game's models.
 
-    python tools/scan_effects.py F:/Games/BLUR [26Viewer/tools/research] [out.json]
+    python tools/scan_effects.py <game folder> [26Viewer/tools/research] [out.json]
 
 For each effect file (veh_Paint_a.fx...), over all parts drawn with it: the
 render-list entries of its passes (effect name and inputs: name, type, count),
@@ -32,7 +32,9 @@ def category(path):
 
 
 def main():
-    game = sys.argv[1] if len(sys.argv) > 1 else "F:/Games/BLUR"
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    game = sys.argv[1]
     research = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "..", "..",
                                                                      "26Viewer", "tools", "research")
     out_path = sys.argv[3] if len(sys.argv) > 3 else os.path.join(os.path.dirname(__file__), "..", "presets",

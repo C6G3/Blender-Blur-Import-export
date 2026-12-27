@@ -24,7 +24,8 @@ use stay unused. Parts that draw exactly as before keep their bytes.
 
 Placement: meshes are measured against where the file places their element
 ("blur_matrix" on the element empties), so moving, turning or scaling a part
-or its empty moves the part's vertices.
+or its empty moves the part's vertices. Animated parts are taken where the file
+has them: their movement is written by animation.py.
 
 Materials: for each part, the material in its slot (most detailed level) must
 use the part's own effect (another effect makes it a new part); its number
@@ -47,32 +48,26 @@ import bpy
 import numpy as np
 from mathutils import Matrix, kdtree
 
-from . import importer, materials
+from . import animation, importer, materials
 from .blur import chunks, collision, dds, parts, scene, textures
 from .blur import model as blurmodel
+from .importer import model_root
 
 
 class ExportError(Exception):
     pass
 
 
-def model_root(obj):
-    """The importer's root empty above `obj` (or `obj` itself), or None."""
-    while obj is not None:
-        if "blur_model" in obj:
-            return obj
-        obj = obj.parent
-    return None
-
-
 def _model_objects(root):
     """The model's objects: everything under the root empty, and objects of the model's
-    collections that came from it (a mesh whose element empty was deleted stays in)."""
+    collections that came from it (a mesh whose element empty was deleted stays in, and a
+    part that hangs on an object of the user's own)."""
     out = list(root.children_recursive)
     seen = set(out)
     for coll in root.users_collection:
         for obj in coll.all_objects:
-            if obj not in seen and obj is not root and ("blur_parts" in obj or "blur_shape" in obj):
+            if obj not in seen and obj is not root and ("blur_parts" in obj or "blur_shape" in obj
+                                                        or "blur_element" in obj and model_root(obj) is None):
                 out.append(obj)
                 seen.add(obj)
     return out
@@ -89,11 +84,15 @@ def _parent_element(obj, root):
     return None
 
 
-def _world(obj):
-    """The object's placement from its parent chain. (matrix_world isn't kept up to date for
+def _world(obj, resting=None):
+    """The object's placement from its parent chain, with animated parts (`resting`, from
+    animation.at_beginning) where the file has them. (matrix_world isn't kept up to date for
     objects in excluded collections, such as the hidden detail levels.)"""
+    if resting and obj in resting:
+        parent, place = resting[obj]
+        return _world(parent, resting) @ place
     m = obj.matrix_parent_inverse @ obj.matrix_basis
-    return _world(obj.parent) @ m if obj.parent is not None else m
+    return _world(obj.parent, resting) @ m if obj.parent is not None else m
 
 
 def element_of(obj, root):
@@ -114,7 +113,7 @@ def _matrix(values):
     return Matrix([m[i:i + 4] for i in range(0, 16, 4)])
 
 
-def _element_space(obj, root, empties, element=None, placed=None):
+def _element_space(obj, root, empties, element=None, placed=None, resting=None):
     """Matrix from the object's local space into its Blur element's space, as the file places
     that element: moving or turning an element's empty in Blender moves its part. `placed`:
     element -> the file's placement, for elements whose empty was deleted."""
@@ -125,8 +124,8 @@ def _element_space(obj, root, empties, element=None, placed=None):
     elif empty is None and placed and element in placed:
         ref = _world(root) @ placed[element]
     else:
-        ref = _world(empty if empty is not None else root)
-    return ref.inverted_safe() @ _world(obj)
+        ref = _world(empty if empty is not None else root, resting)
+    return ref.inverted_safe() @ _world(obj, resting)
 
 
 def _nearest(points, targets):
@@ -349,6 +348,11 @@ def _part_effect(part):
 
 def export_model(context, root, source, out_path):
     """Writes `source` with the edits under `root` to `out_path`; returns (summary, notes)."""
+    with animation.at_beginning(context, root) as resting:
+        return _export_model(context, root, source, out_path, resting)
+
+
+def _export_model(context, root, source, out_path, resting):
     with open(source, "rb") as fh:
         data = fh.read()
     sd = importer.SceneData(data)
@@ -383,6 +387,10 @@ def export_model(context, root, source, out_path):
             notes.append(f"{name}: {effect} isn't used anywhere in this model, so it can't be added yet; "
                          f"this model has: {', '.join(e.rsplit('.', 1)[0] for e in available)}")
             return
+        found = [t for t in found if t.reaches(element)]
+        if not found:
+            notes.append(f"{name}: {effect} isn't used in that part of the model, so it can't be added there yet")
+            return
         template = next((t for t in found if t.element == element), found[0])
         rows, tris = _encode_slot(sd, template, mesh, slot, name, own=False)
         if tris is None:
@@ -396,7 +404,7 @@ def export_model(context, root, source, out_path):
         if "blur_parts" not in obj:
             # a new object: every slot becomes a new part on the element it sits under
             element = element_of(obj, root)
-            mesh = _Mesh(obj, depsgraph, _element_space(obj, root, empties, element, placed))
+            mesh = _Mesh(obj, depsgraph, _element_space(obj, root, empties, element, placed, resting))
             for slot in sorted(set(np.unique(mesh.tri_mat).tolist())):
                 mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
                 new_piece(obj, mesh, slot, element, mat, f"{obj.name}, slot {slot + 1}")
@@ -409,13 +417,13 @@ def export_model(context, root, source, out_path):
         to = _parent_element(obj, root)
         if to is not None and element >= 0 and to != element and lod == 0 and not obj.get("blur_shadow"):
             # put under another element's empty: its parts move to that element
-            mesh = _Mesh(obj, depsgraph, _element_space(obj, root, empties, to, placed))
+            mesh = _Mesh(obj, depsgraph, _element_space(obj, root, empties, to, placed, resting))
             for slot in sorted(set(np.unique(mesh.tri_mat).tolist())):
                 mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
                 new_piece(obj, mesh, slot, to, mat, f"{obj.name}, slot {slot + 1}")
             removed.update(keys)
             continue
-        mesh = _Mesh(obj, depsgraph, _element_space(obj, root, empties, None, placed))
+        mesh = _Mesh(obj, depsgraph, _element_space(obj, root, empties, None, placed, resting))
         for slot in sorted(set(np.unique(mesh.tri_mat).tolist()) - set(range(len(keys)))):
             # a slot added in Blender: a new part (most detailed level only)
             mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None

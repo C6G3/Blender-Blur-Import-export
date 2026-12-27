@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "blur_model_tools"
-version = "0.2.3"
+version = "0.3.0"
 name = "Blur Model Tools"
-tagline = "Import and export Blur (2010) .model files"
+tagline = "Models and animations of Blur (2010), in and out"
 maintainer = "Wamburu G."
 type = "add-on"
 
@@ -15,13 +15,16 @@ copyright = ["2026 Wamburu G."]
 tags = ["Import-Export"]
 
 [permissions]
-files = "Read and write Blur .model files and pictures"
+files = "Read and write the models and animations of Blur, and pictures"
 
 [build]
 paths_exclude_pattern = [
   "__pycache__/",
   "/.git/",
+  "/.github/",
   "/tools/",
   "/docs/",
+  "/dist/",
+  ".gitignore",
   "*.zip",
 ]

@@ -213,7 +213,7 @@ Counts are over all 1,744 models. *Kinds of model* say where the game uses it; *
 ### AnimatedNeon_NL_NV
 
 - **Used on** 44 part(s) in 14 model(s): objects: uk_london_hackney (7), objects: uk_brighton (2), special effects (2), objects: shared (1), objects: usa_amboy (1), objects: usa_la_longbeachdocks (1)
-- **Parts**: `defaultelement`, `o_trafficlighttyped`, `o_trafficlighttypeb`, `s_trafficlighttypea_head`, `o_trafficlighttypea`, `o_trafficlighttypee`, `o_trafficlighttypef`, `m_trafficcone_light`, `o_trafficlighttypec`, `m_ferriswheel`
+- **Parts**: `o_trafficlighttyped`, `o_trafficlighttypeb`, `s_trafficlighttypea_head`, `o_trafficlighttypea`, `m_lamposte`, `o_trafficlighttypee`, `o_trafficlighttypef`, `e_notflashing`, `m_trafficcone_light`, `m_trafficlighttypef`
 - **For example** `trafficlighttypef.model`, `trafficlighttyped.model`, `trafficlighttypea.model`, `trafficlighttypee.model`
 - **Vertex data**: position, normal, UV, damage offsets
 
@@ -231,7 +231,7 @@ Counts are over all 1,744 models. *Kinds of model* say where the game uses it; *
 ### CarLightFlare
 
 - **Used on** 1 part(s) in 1 model(s): system (1)
-- **Parts**: `defaultelement`
+- **Parts**: `m_carlightflare`
 - **For example** `carlightflare.model`
 - **Vertex data**: position, UV
 
@@ -257,7 +257,7 @@ Counts are over all 1,744 models. *Kinds of model* say where the game uses it; *
 ### default_NB_NL_NM_NV
 
 - **Used on** 1628 part(s) in 378 model(s): objects: shared (115), objects: usa_la_river (65), objects: spa_barcelona_gracia (57), objects: uk_brighton (29), objects: usa_la_downtown (20), objects: usa_amboy (17), objects: uk_london_hackney (16), objects: usa_la_longbeachdocks (16), objects: jpn_mountaintrack (15), special effects (12), objects: usa_sanfran_russianhill (6), objects: jpn_shutoko (5), objects: usa_la_observatory (3), characters (1), objects: usa_ny_dumbo (1)
-- **Parts**: `defaultelement`, `s_main_d1`, `s_sign_d2`, `s_pole_d1`, `o_busstop`, `s_smlsizedvan_damage`, `s_trackmiddledoublebridgeunit_metal_piece2`, `s_lampostc_head`, `s_sign_d1`, `s_main_fence_d1`
+- **Parts**: `defaultelement`, `m_steelfencedoor_2`, `s_main_d1`, `s_sign_d2`, `s_pole_d1`, `m_truckexhaust02`, `o_busstop`, `_base_undamaged`, `s_smlsizedvan_damage`, `s_trackmiddledoublebridgeunit_metal_piece2`
 - **For example** `birds02.model`, `birds01.model`, `busstop.model`, `ny_trackmiddledoublebridgeunit.model`
 - **Vertex data**: position, normal, UV
 
@@ -268,7 +268,7 @@ Counts are over all 1,744 models. *Kinds of model* say where the game uses it; *
 ### default_NB_NL_NV
 
 - **Used on** 2585 part(s) in 674 model(s): objects: shared (140), objects: usa_la_longbeachdocks (123), objects: usa_la_downtown (109), objects: uk_london_hackney (103), objects: jpn_shutoko (63), objects: uk_brighton (42), objects: usa_la_observatory (21), objects: usa_amboy (20), objects: usa_la_river (13), objects: usa_ny_dumbo (12), objects: spa_barcelona_gracia (8), special effects (6), objects: usa_sanfran_russianhill (5), objects: usa_sanfran_sausalito (4), models (2), objects: jpn_mountaintrack (1), objects: spa_barcelona_oval (1), system (1)
-- **Parts**: `defaultelement`, `s_base_d1`, `s_main_d1`, `s_pole_d1`, `o_streetlamp14`, `s_bottom_d2`, `o_lamposta`, `o_smlsizedvan`, `o_lampostc`, `s_lampostc_head`
+- **Parts**: `defaultelement`, `s_base_d1`, `m_gantryblue`, `s_main_d1`, `m_bluetransit`, `s_pole_d1`, `m_lapolicebike`, `m_seat_metal`, `o_streetlamp14`, `m_trucktrailer01`
 - **For example** `windmill01.model`, `lamposta.model`, `vehicletransporter.model`, `bluetransit.model`
 - **Vertex data**: position, normal, UV
 
@@ -320,7 +320,7 @@ Also a pass with `g_mPalette` (set by the game).
 ### FlashingLightFlare
 
 - **Used on** 2 part(s) in 2 model(s): objects: usa_amboy (1), objects: usa_la_longbeachdocks (1)
-- **Parts**: `defaultelement`, `o_airfieldlight_01`
+- **Parts**: `m_gantrycabcontainer`, `o_airfieldlight_01`
 - **For example** `gantrycabcontainer.model`, `airfieldlight_01.model`
 - **Vertex data**: position, UV
 
@@ -337,7 +337,7 @@ Also a pass with `g_mPalette` (set by the game).
 ### HighVis_NB_NL_NV
 
 - **Used on** 43 part(s) in 19 model(s): objects: shared (11), objects: usa_amboy (3), objects: uk_brighton (2), objects: usa_la_downtown (2), objects: usa_la_longbeachdocks (1)
-- **Parts**: `defaultelement`, `o_barrier1`, `s_barrier1_base_dam_d1`, `o_barrier2`, `s_barrier2_base_d1`, `o_small_caresign`, `s_wood_b_l_d2`, `s_wood_b_r_d1`, `m_trafficcone_light`, `s_barrier1_toprpeg_dam_d5`
+- **Parts**: `m_trafficcone01`, `o_barrier1`, `s_barrier1_base_dam_d1`, `o_barrier2`, `s_barrier2_base_d1`, `o_small_caresign`, `s_wood_b_l_d2`, `s_wood_b_r_d1`, `m_trafficcone_light`, `e_notflashing`
 - **For example** `small_caresign.model`, `barrier1.model`, `barrier2.model`, `traffic_cone01_light.model`
 - **Vertex data**: position, normal, UV
 
@@ -351,7 +351,7 @@ Also a pass with `g_mPalette` (set by the game).
 ### HighVisBarrier_NL_NV
 
 - **Used on** 12 part(s) in 3 model(s): objects: shared (3)
-- **Parts**: `defaultelement`, `o_road_barrier`, `s_leg_r_d5`, `s_leg_l_d4`, `s_road_barrier_dam_l_d3`, `s_road_barrier_dam_r_d1`, `s_road_barrier_dam_m_d2`
+- **Parts**: `m_highwaybarrel`, `o_road_barrier`, `s_leg_r_d5`, `s_leg_l_d4`, `m_trafficcone_light`, `s_road_barrier_dam_l_d3`, `s_road_barrier_dam_r_d1`, `s_road_barrier_dam_m_d2`
 - **For example** `road_barrier01.model`, `highway_barrell.model`, `traffic_cone_hviz.model`
 - **Vertex data**: position, normal, UV, UV 2
 
@@ -876,7 +876,7 @@ Also a pass with `g_tLightmap` (set by the game).
 ### SoftLightFlare
 
 - **Used on** 5 part(s) in 3 model(s): special effects (2), objects: shared (1)
-- **Parts**: `defaultelement`
+- **Parts**: `m_lightbeam`, `m_trafficcone_light`
 - **For example** `light_projection_beam.model`, `helilight.model`, `traffic_cone01_light.model`
 - **Vertex data**: position, UV
 
@@ -890,7 +890,7 @@ Also a pass with `g_tLightmap` (set by the game).
 ### veh_Alloy_a_b_f
 
 - **Used on** 364 part(s) in 127 model(s): vehicles (73), wheels (54)
-- **Parts**: `e_alloyrim_backleft`, `e_alloyrim_frontleft`, `defaultelement`, `e_alloyrim_frontright`, `e_alloyrim_backright`, `e_exterior`, `e_gearstick`, `e_interior`, `e_wing_right`, `e_boot`
+- **Parts**: `e_alloyrim_backleft`, `e_alloyrim_frontleft`, `m_alloy`, `e_alloyrim_frontright`, `e_alloyrim_backright`, `e_exterior`, `e_gearstick`, `e_interior`, `e_wing_right`, `e_boot`
 - **For example** `volkswagen_golfw12650_stock.model`, `foose_69_stock.model`, `dodge_challenger_tuner.model`, `bmw_m3e92_drift.model`
 - **Vertex data**: position, normal, colour
 
@@ -904,7 +904,7 @@ Also a pass with `g_LocalSpaceSHNode` (set by the game).
 ### veh_Alloy_a_f
 
 - **Used on** 3 part(s) in 3 model(s): wheels (3)
-- **Parts**: `defaultelement`
+- **Parts**: `m_alloy`
 - **For example** `audi_tt_stock.model`, `dodge_challenger_stock.model`, `audi_r8v10_stock.model`
 - **Vertex data**: position, normal, UV 2, colour
 
@@ -919,7 +919,7 @@ Also a pass with `g_LocalSpaceSHNode` (set by the game).
 ### veh_Alloy_b_f
 
 - **Used on** 107 part(s) in 63 model(s): wheels (55), vehicles (8)
-- **Parts**: `m_alloy`, `defaultelement`, `e_alloyrim_backleft`, `e_alloyrim_frontleft`, `e_alloyrim_frontright`, `e_alloyrim_backright`, `e_exterior`, `e_brakecaliper_frontleft`, `e_brakecaliper_frontright`, `e_brakecaliper_backleft`
+- **Parts**: `e_alloyblur`, `m_alloy`, `e_alloyrim_backleft`, `e_alloyrim_frontleft`, `e_alloyrim_frontright`, `e_alloyrim_backright`, `e_exterior`, `e_brakecaliper_frontleft`, `e_brakecaliper_frontright`, `e_brakecaliper_backleft`
 - **For example** `nissan_navara_offroad.model`, `nissan_skyliner34ztune_stock.model`, `ford_supervan_stock.model`, `nissan_navara_rat.model`
 - **Vertex data**: position, normal, UV, colour
 
@@ -934,7 +934,7 @@ Also a pass with `g_LocalSpaceSHNode` (set by the game).
 ### veh_Alloy_f
 
 - **Used on** 5 part(s) in 4 model(s): wheels (4)
-- **Parts**: `defaultelement`
+- **Parts**: `m_alloy`
 - **For example** `corvette_zr1_stock.model`, `dodge_viperacr_stock.model`, `foose_stallion.model`, `hennessey_vipervenom1000coupe_stock.model`
 - **Vertex data**: position, normal, UV, UV 2, colour
 

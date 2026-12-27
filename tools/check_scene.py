@@ -1,6 +1,6 @@
 """Reads the scene stream of every .model in Blur's archives and writes it back.
 
-    python tools/check_scene.py F:/Games/BLUR [path to 26Viewer/tools/research]
+    python tools/check_scene.py <game folder> [path to 26Viewer/tools/research]
 
 A model passes when blur/scene.py reads its Render/Scene chunk to the exact end
 and writing what it read gives the same bytes. Prints the failures grouped by
@@ -46,7 +46,9 @@ def check(data):
 
 
 def main():
-    game = sys.argv[1] if len(sys.argv) > 1 else "F:/Games/BLUR"
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    game = sys.argv[1]
     research = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "..", "..",
                                                                      "26Viewer", "tools", "research")
     sys.path.insert(0, research)

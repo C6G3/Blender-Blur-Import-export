@@ -1,0 +1,50 @@
+name: release
+
+# Every push to main makes the zip that Blender installs. Pushing a tag such as v0.3.0 also publishes it as a GitHub Release.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and upload the zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Check that the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.load(open('blender_manifest.toml', 'rb'))['version'])")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "The tag $GITHUB_REF_NAME doesn't match the version $version in blender_manifest.toml."
+            exit 1
+          fi
+
+      - name: Try what works without the game and without Blender
+        run: |
+          pip install --quiet numpy
+          python -m compileall -q .
+          python tools/check_cycles.py
+
+      - name: Pack
+        run: python tools/pack.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blur_model_tools
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --title "Blur Model Tools $GITHUB_REF_NAME" --notes-file "docs/releases/$GITHUB_REF_NAME.md"

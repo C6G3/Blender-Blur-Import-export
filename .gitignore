@@ -2,8 +2,11 @@ __pycache__/
 *.pyc
 *.zip
 *.blend1
+dist/
 # game data never goes in the repository
 *.model
 *.texture
 *.pak
 *.dds
+*.cycle
+

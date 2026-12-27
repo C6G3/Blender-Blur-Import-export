@@ -3,6 +3,9 @@
 File > Import > Blur Model (.model) brings in a model with its part hierarchy,
 materials (Blur effects as node groups) and the textures stored in it.
 File > Export > Blur Model (.model) writes it back with the meshes' edits.
+File > Import and Export > Blur Animation (.cycle) do the same for the way its
+parts move: keyframes on the empties that stand for them. Object > Add Hinge for
+Blur Part puts a hinge under one, at the 3D cursor.
 Material Properties > Blur Material picks a Blur effect for any material and
 wires up its texture slots.
 """
@@ -11,10 +14,11 @@ import os
 import time
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper, ImportHelper
 
-from . import exporter, importer, materials
+from . import animation, exporter, importer, materials
+from .blur import cycle
 from .blur import model as blurmodel
 
 
@@ -104,6 +108,120 @@ class BLUR_OT_export_model(bpy.types.Operator, ExportHelper):
             self.report({"ERROR"}, f"Can't export: {e}")
             return {"CANCELLED"}
         self.report({"INFO"}, f"Exported {os.path.basename(self.filepath)} in {time.perf_counter() - started:.1f} s")
+        return {"FINISHED"}
+
+
+def _is_model_there(cls, context):
+    if _roots(context):
+        return True
+    cls.poll_message_set("Import the model first: File > Import > Blur Model (.model)")
+    return False
+
+
+class BLUR_OT_import_animation(bpy.types.Operator, ImportHelper):
+    """Put an animation of Blur (.cycle) onto the imported model: keyframes on the empties that stand for its parts"""
+
+    bl_idname = "import_anim.blur_cycle"
+    bl_label = "Import Blur Animation"
+    bl_options = {"REGISTER", "UNDO", "PRESET"}
+
+    filename_ext = ".cycle"
+    filter_glob: StringProperty(default="*.cycle", options={"HIDDEN"})
+    first: IntProperty(name="First Frame", default=1, min=0,
+                       description="The frame of the scene at which the animation begins")
+    set_scene: BoolProperty(name="Set Range and Frame Rate", default=True,
+                            description="Make the scene as long and as fast as the animation")
+
+    @classmethod
+    def poll(cls, context):
+        return _is_model_there(cls, context)
+
+    def execute(self, context):
+        roots = _roots(context)
+        if len(roots) != 1:
+            self.report({"ERROR"}, "Several Blur models here: click any object of the one that shall move")
+            return {"CANCELLED"}
+        try:
+            moving, missing = animation.import_cycle(context, roots[0], self.filepath, self.first, self.set_scene)
+        except (animation.AnimationError, cycle.CycleError, OSError) as e:
+            self.report({"ERROR"}, f"Can't import {self.filepath}: {e}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Imported {os.path.basename(self.filepath)}: {len(moving)} part(s) move")
+        if missing:
+            self.report({"WARNING"}, f"Not in the model, so left out: {', '.join(missing)}")
+        return {"FINISHED"}
+
+
+class BLUR_OT_export_animation(bpy.types.Operator, ExportHelper):
+    """Write how the parts of the imported model move, from the first frame to the last, as an animation of Blur (.cycle)"""
+
+    bl_idname = "export_anim.blur_cycle"
+    bl_label = "Export Blur Animation"
+
+    filename_ext = ".cycle"
+    filter_glob: StringProperty(default="*.cycle", options={"HIDDEN"})
+    first: IntProperty(name="First Frame", default=1, min=0,
+                       description="Here every part should be where the model has it")
+    last: IntProperty(name="Last Frame", default=250, min=0, description="Here the movement is over")
+
+    @classmethod
+    def poll(cls, context):
+        return _is_model_there(cls, context)
+
+    def invoke(self, context, event):
+        self.first, self.last = animation.frame_range(context.scene)
+        roots = _roots(context)
+        if len(roots) == 1:
+            folder = os.path.dirname(bpy.path.abspath(roots[0]["blur_model"]))
+            self.filepath = os.path.join(folder, animation.clip_name(roots[0]) + self.filename_ext)
+        return super().invoke(context, event)
+
+    def execute(self, context):
+        roots = _roots(context)
+        if len(roots) != 1:
+            self.report({"ERROR"}, "Several Blur models here: click any object of the one that moves")
+            return {"CANCELLED"}
+        first, last = animation.frame_range(context.scene)
+        if self.properties.is_property_set("first"):
+            first = self.first
+        if self.properties.is_property_set("last"):
+            last = self.last
+        try:
+            moving, notes = animation.export_cycle(context, roots[0], self.filepath, first, last)
+        except (animation.AnimationError, cycle.CycleError, OSError) as e:
+            self.report({"ERROR"}, f"Can't export: {e}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Exported {os.path.basename(self.filepath)}: {len(moving)} part(s) move, {last - first + 1} frames")
+        for note in notes:
+            self.report({"WARNING"}, note)
+        return {"FINISHED"}
+
+
+class BLUR_OT_add_hinge(bpy.types.Operator):
+    """Put a hinge for the active part of a Blur model at the 3D cursor. Turn the hinge, and the part turns around it"""
+
+    bl_idname = "object.blur_add_hinge"
+    bl_label = "Add Hinge for Blur Part"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        if context.mode == "OBJECT" and animation.part_of(context.active_object) is not None:
+            return True
+        cls.poll_message_set("Click a part of an imported Blur model first, in Object Mode")
+        return False
+
+    def execute(self, context):
+        part = animation.part_of(context.active_object)
+        if part.parent is not None and "blur_hinge" in part.parent:
+            self.report({"ERROR"}, f"{part.name} has a hinge already: {part.parent.name}")
+            return {"CANCELLED"}
+        hinge = animation.add_hinge(context, part)
+        for obj in context.selected_objects:
+            obj.select_set(False)
+        hinge.select_set(True)
+        context.view_layer.objects.active = hinge
+        self.report({"INFO"}, f"{hinge.name}: keyframe its rotation to open and shut {part.name}")
         return {"FINISHED"}
 
 
@@ -243,14 +361,22 @@ class BLUR_PT_material(bpy.types.Panel):
 
 def menu_import(self, context):
     self.layout.operator(BLUR_OT_import_model.bl_idname, text="Blur Model (.model)")
+    self.layout.operator(BLUR_OT_import_animation.bl_idname, text="Blur Animation (.cycle)")
 
 
 def menu_export(self, context):
     self.layout.operator(BLUR_OT_export_model.bl_idname, text="Blur Model (.model)")
+    self.layout.operator(BLUR_OT_export_animation.bl_idname, text="Blur Animation (.cycle)")
 
 
-classes = (BLUR_OT_import_model, BLUR_OT_export_model, BLUR_OT_set_effect, BLUR_OT_open_texture,
-           BLUR_PT_material)
+def menu_object(self, context):
+    if _roots(context):
+        self.layout.separator()
+        self.layout.operator(BLUR_OT_add_hinge.bl_idname, icon="EMPTY_ARROWS")
+
+
+classes = (BLUR_OT_import_model, BLUR_OT_export_model, BLUR_OT_import_animation, BLUR_OT_export_animation,
+           BLUR_OT_add_hinge, BLUR_OT_set_effect, BLUR_OT_open_texture, BLUR_PT_material)
 
 
 def register():
@@ -258,9 +384,11 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.TOPBAR_MT_file_import.append(menu_import)
     bpy.types.TOPBAR_MT_file_export.append(menu_export)
+    bpy.types.VIEW3D_MT_object.append(menu_object)
 
 
 def unregister():
+    bpy.types.VIEW3D_MT_object.remove(menu_object)
     bpy.types.TOPBAR_MT_file_export.remove(menu_export)
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)
     for cls in reversed(classes):

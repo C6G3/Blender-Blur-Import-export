@@ -47,6 +47,7 @@ S8, U8, S16, U16, S32, U32, F32, TEXTURE_INDEX, MATERIAL_INDEX, DATA_INDEX, TEXT
 INPUT_TYPE_NAMES = ["s8", "u8", "s16", "u16", "s32", "u32", "f32", "texture", "material", "data", "texture_ptr"]
 
 NO_INDEX = 0x7FFFFFFF
+NOTHING_SHOWN = 0xFFFFFFFF  # the render tag of an element without geometry
 
 
 class ModelError(Exception):
@@ -242,10 +243,25 @@ class _Scanner:
 
 # ---- MdlDat: names and hierarchy -------------------------------------------------------------
 
+def read_groups(data, root):
+    """MdlDat { Models }: the groups the elements come in, as (first element, how many). Records are 100 bytes:
+    f32 rotation[9], f32 position[3], f32 bounds[6], u32 name, u32 index, u32 elements, u32 first element,
+    i32 parent, i32 first child, i32 next sibling. The numbers of elements count within a group. A car has
+    everything in the first one; in most other models that is an empty element by itself, and the second one
+    has the model: a truck and its wheels."""
+    mdl = root.child("MdlDat") if root else None
+    table = mdl.child("Models") if mdl else None
+    if not table or table.payload_size % 100:
+        return []
+    records = table.payload(data)
+    return [struct.unpack_from("<2I", records, at + 80)[::-1] for at in range(0, len(records), 100)]
+
+
 def read_elements(data, root):
     """MdlDat { StrTab, Element }. Element records are 104 bytes: u32 0, f32 rotation[9],
     f32 position[3], f32 bounds[6], u32 name, u32 index, i32 parent, i32 first child,
-    i32 next sibling, u32 ?, u32 render tag."""
+    i32 next sibling, u32 ?, u32 render tag. What a record says about others counts within
+    its group; `parent` here is the number in the whole table."""
     mdl = root.child("MdlDat") if root else None
     strtab = mdl.child("StrTab") if mdl else None
     table = mdl.child("Element") if mdl else None
@@ -268,6 +284,9 @@ def read_elements(data, root):
 
     records = table.payload(data)
     total = len(records) // 104
+    first_of = [0] * total
+    for first, size in read_groups(data, root):
+        first_of[first:first + size] = [first] * len(first_of[first:first + size])
     out = []
     for r in range(total):
         at = r * 104
@@ -275,6 +294,7 @@ def read_elements(data, root):
         pos = struct.unpack_from("<3f", records, at + 40)
         name_index = struct.unpack_from("<I", records, at + 76)[0]
         parent = struct.unpack_from("<i", records, at + 84)[0]
+        parent += first_of[r] if parent >= 0 else 0
         tag = struct.unpack_from("<I", records, at + 100)[0]
         finite = all(abs(v) < 1e30 and v == v for v in rot + pos)
         out.append(Element(string(name_index), parent if 0 <= parent < total else -1,
@@ -816,7 +836,12 @@ def read(data):
     if not order and not any(t.streamed for t in textures):
         order = list(range(len(textures)))  # no table: stored order
 
-    model = Model(data, arch, read_elements(data, root), vbs, ibs, resolved, effects, render_list, value_sets,
+    elements = read_elements(data, root)
+    shown = next((i for i, e in enumerate(elements) if e.tag != NOTHING_SHOWN), 0)
+    first = next((first for first, size in read_groups(data, root) if first <= shown < first + size), 0)
+    for g in resolved:  # (the first group that has something to show: which one it is isn't read here)
+        g.element += first if g.element >= 0 else 0
+    model = Model(data, arch, elements, vbs, ibs, resolved, effects, render_list, value_sets,
                   textures, order)
     skipped = untiled + len(groups) - len(resolved)
     if skipped:

@@ -42,6 +42,15 @@ from .blur import model as blurmodel
 SWAP = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
 
 
+def model_root(obj):
+    """The empty of the model that `obj` belongs to (or `obj` itself), or None."""
+    while obj is not None:
+        if "blur_model" in obj:
+            return obj
+        obj = obj.parent
+    return None
+
+
 def element_matrix(e):
     r, t = e.rotation, e.position
     # row vectors p' = p R + t  ->  column form [[R^T, t], [0, 1]], then into Blender axes
@@ -163,6 +172,7 @@ class SceneData:
             self.scene = scene.read(data, path[-1].payload_offset, path[-1].offset + path[-1].size)
         except scene.SceneError as e:
             raise blurmodel.ModelError(f"scene stream: {e}") from e
+        self.scene["groups"] = blurmodel.read_groups(data, root)
         self.path = path
         self.parts = [p for p in parts.parts(self.scene) if p.vb is not None]
         self._rows, self._indices = {}, {}
@@ -476,6 +486,7 @@ def import_model(context, path, all_lods=False, shadows=True, collisions=True):
         obj.empty_display_type = "PLAIN_AXES"
         obj.empty_display_size = 0.1
         obj["blur_element"] = i
+        obj["blur_name"] = e.name       # Blender may put a number behind the object's own
         obj["blur_tag"] = f"{e.tag:#010x}"  # 0xC00000nn: custom properties are 32-bit signed
         coll.objects.link(obj)
         empties.append(obj)
@@ -485,6 +496,7 @@ def import_model(context, path, all_lods=False, shadows=True, collisions=True):
         obj = empties[i]
         has_parent = 0 <= e.parent < len(empties) and e.parent != i
         obj.parent = empties[e.parent] if has_parent else root
+        obj["blur_parent"] = e.parent if has_parent else -1
         world = element_matrix(e)
         obj.matrix_basis = (element_matrix(elements[e.parent]).inverted_safe() @ world) if has_parent else world
         # the placement in the file (relative to the root): the exporter measures meshes against

@@ -146,6 +146,13 @@ def effect_group(effect):
         if low.startswith(("veh_alpha", "veh_glass", "mesheffect", "lightflare", "softlightflare", "carlightflare",
                            "flashing", "screenfacing")) or "alpha" in low:
             links.new(inp.outputs[color_socket + " Alpha"], bsdf.inputs["Alpha"])
+        elif not low.startswith("veh_"):  # fences and leaves: the game leaves out what is less than half there
+            cut = nodes.new("ShaderNodeMath")
+            cut.operation = "GREATER_THAN"
+            cut.inputs[1].default_value = 0.5
+            cut.location = (-250, -80)
+            links.new(inp.outputs[color_socket + " Alpha"], cut.inputs[0])
+            links.new(cut.outputs[0], bsdf.inputs["Alpha"])
     elif low.startswith(("veh_paint", "veh_shadow")):
         bsdf.inputs["Base Color"].default_value = (0.25, 0.3, 0.45, 1.0)  # the game picks the paint colour
     if emission_socket:

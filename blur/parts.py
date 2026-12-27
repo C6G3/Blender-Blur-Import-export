@@ -65,13 +65,19 @@ class Part:
     record: dict             # the geometry record
     package: int             # package holding the render list (-1: the scene object)
     material: int
-    element: int             # MdlDat element number (low 16 bits of w[4])
+    element: int             # its row in MdlDat's element table (low 16 bits of w[4], from `first` on)
     flags: int               # high bits of w[4]
     ib: tuple                # (package, index buffer)
     vb: tuple                # (package, vertex buffer), or None (no vertex buffer)
     base: int                # first vertex in the vertex buffer
     lods: list = field(default_factory=list)   # [start, count, min, vertex count] per level
     primitive: int = STRIP   # how its indices are drawn (record w[2])
+    first: int = 0           # the first element of the group its render list draws
+    others: int = 0x10000    # how many elements that group has
+
+    def reaches(self, element):
+        """Whether a part of its render list can belong to this element: they have to be in one group."""
+        return self.first <= element < self.first + self.others
 
     @property
     def values(self):
@@ -114,9 +120,24 @@ def index_buffer(scene, ref):
     return scene["packages"][ref[0]]["levels"][0]["ib"]["items"][ref[1]]
 
 
+def _group(scene, rl):
+    """(first element, how many) of the group a render list draws: the list hangs on the node of its group, "Model1".
+    The groups are in another chunk of the file (model.read_groups), whoever reads both puts them into scene["groups"]."""
+    groups = scene.get("groups")
+    package, item = rl["cull"]["node"]["parent"]
+    if groups and package < len(scene["packages"]):
+        objects = scene["packages"][package]["levels"][0]["objects"]["items"]
+        name = objects[item]["body"]["node"]["name"] if item < len(objects) and objects[item] else ""
+        number = int(name[5:]) if name.startswith("Model") and name[5:].isdigit() else 0
+        if number < len(groups):
+            return groups[number]
+    return 0, 0x10000
+
+
 def parts(scene):
     out = []
     for r, (pi, rl) in enumerate(render_lists(scene)):
+        first, others = _group(scene, rl)
         for kind in ("static", "geometry"):
             for i, g in enumerate(rl.get(kind, {}).get("items", [])):
                 w, st = g["w"], g["streams"][0]["w"]
@@ -125,9 +146,9 @@ def parts(scene):
                 if ib is None:
                     continue
                 stride = vertex_buffer(scene, vb)["stride"] if vb else 0
-                out.append(Part(f"{r}.{kind}.{i}", rl, kind, i, g, pi, w[0], w[4] & 0xFFFF, w[4] >> 16,
+                out.append(Part(f"{r}.{kind}.{i}", rl, kind, i, g, pi, w[0], first + (w[4] & 0xFFFF), w[4] >> 16,
                                 ib, vb, st[2] // stride if stride else 0,
-                                [list(x["r"]) for x in g["ranges"]], w[2]))
+                                [list(x["r"]) for x in g["ranges"]], w[2], first, others))
     return out
 
 
@@ -466,6 +487,9 @@ def add_part(scene, template, element, vertices, lods):
     import copy
     if template.vb is None or template.kind != "static":
         raise PartsError("a new part needs a static template part with vertices")
+    if not template.reaches(element):
+        raise PartsError("a new part needs a template in the same group of elements")
+    element -= template.first
     vertices = np.asarray(vertices, np.uint8)
     vb = vertex_buffer(scene, template.vb)
     if vertices.ndim != 2 or vertices.shape[1] != vb["stride"]:

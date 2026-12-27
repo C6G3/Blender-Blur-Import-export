@@ -27,18 +27,18 @@
    ]
   },
   "elements": [
-   "defaultelement",
    "o_trafficlighttyped",
    "o_trafficlighttypeb",
    "s_trafficlighttypea_head",
    "o_trafficlighttypea",
+   "m_lamposte",
    "o_trafficlighttypee",
    "o_trafficlighttypef",
+   "e_notflashing",
    "m_trafficcone_light",
+   "m_trafficlighttypef",
    "o_trafficlighttypec",
-   "m_ferriswheel",
-   "s_trafficlighttyped_light",
-   "s_trafficlighttyped_button"
+   "m_gantrycabcontainer"
   ],
   "examples": [
    "trafficlighttypef.model",
@@ -171,7 +171,7 @@
  "CarLightFlare.fx": {
   "defaults": {},
   "elements": [
-   "defaultelement"
+   "m_carlightflare"
   ],
   "examples": [
    "carlightflare.model"
@@ -273,7 +273,7 @@
    ]
   },
   "elements": [
-   "defaultelement",
+   "m_gantrycabcontainer",
    "o_airfieldlight_01"
   ],
   "examples": [
@@ -390,10 +390,11 @@
    ]
   },
   "elements": [
-   "defaultelement",
+   "m_highwaybarrel",
    "o_road_barrier",
    "s_leg_r_d5",
    "s_leg_l_d4",
+   "m_trafficcone_light",
    "s_road_barrier_dam_l_d3",
    "s_road_barrier_dam_r_d1",
    "s_road_barrier_dam_m_d2"
@@ -516,7 +517,7 @@
    ]
   },
   "elements": [
-   "defaultelement",
+   "m_trafficcone01",
    "o_barrier1",
    "s_barrier1_base_dam_d1",
    "o_barrier2",
@@ -525,9 +526,9 @@
    "s_wood_b_l_d2",
    "s_wood_b_r_d1",
    "m_trafficcone_light",
+   "e_notflashing",
    "s_barrier1_toprpeg_dam_d5",
-   "s_barrier1_connector_dam_d3",
-   "s_barrier1_leg_dam_d2"
+   "s_barrier1_connector_dam_d3"
   ],
   "examples": [
    "small_caresign.model",
@@ -4905,7 +4906,8 @@
    ]
   },
   "elements": [
-   "defaultelement"
+   "m_lightbeam",
+   "m_trafficcone_light"
   ],
   "examples": [
    "light_projection_beam.model",
@@ -5215,17 +5217,17 @@
   "defaults": {},
   "elements": [
    "defaultelement",
+   "m_steelfencedoor_2",
    "s_main_d1",
    "s_sign_d2",
    "s_pole_d1",
+   "m_truckexhaust02",
    "o_busstop",
+   "_base_undamaged",
    "s_smlsizedvan_damage",
    "s_trackmiddledoublebridgeunit_metal_piece2",
-   "s_lampostc_head",
-   "s_sign_d1",
-   "s_main_fence_d1",
-   "o_steelfencedoor_3",
-   "o_trafficlighta"
+   "_plantpot_undamaged",
+   "m_trolley"
   ],
   "examples": [
    "birds02.model",
@@ -5346,16 +5348,16 @@
   "elements": [
    "defaultelement",
    "s_base_d1",
+   "m_gantryblue",
    "s_main_d1",
+   "m_bluetransit",
    "s_pole_d1",
+   "m_lapolicebike",
+   "m_seat_metal",
    "o_streetlamp14",
+   "m_trucktrailer01",
    "s_bottom_d2",
-   "o_lamposta",
-   "o_smlsizedvan",
-   "o_lampostc",
-   "s_lampostc_head",
-   "s_top_d1",
-   "o_lad_labrownvan"
+   "o_lamposta"
   ],
   "examples": [
    "windmill01.model",
@@ -5803,7 +5805,7 @@
   "elements": [
    "e_alloyrim_backleft",
    "e_alloyrim_frontleft",
-   "defaultelement",
+   "m_alloy",
    "e_alloyrim_frontright",
    "e_alloyrim_backright",
    "e_exterior",
@@ -5901,7 +5903,7 @@
    ]
   },
   "elements": [
-   "defaultelement"
+   "m_alloy"
   ],
   "examples": [
    "audi_tt_stock.model",
@@ -6002,8 +6004,8 @@
    ]
   },
   "elements": [
+   "e_alloyblur",
    "m_alloy",
-   "defaultelement",
    "e_alloyrim_backleft",
    "e_alloyrim_frontleft",
    "e_alloyrim_frontright",
@@ -6012,8 +6014,7 @@
    "e_brakecaliper_frontleft",
    "e_brakecaliper_frontright",
    "e_brakecaliper_backleft",
-   "e_brakecaliper_backright",
-   "e_spokes"
+   "e_brakecaliper_backright"
   ],
   "examples": [
    "nissan_navara_offroad.model",
@@ -6122,7 +6123,7 @@
    ]
   },
   "elements": [
-   "defaultelement"
+   "m_alloy"
   ],
   "examples": [
    "corvette_zr1_stock.model",
