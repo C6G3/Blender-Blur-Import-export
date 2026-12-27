@@ -3,7 +3,8 @@
     blender -b --factory-startup --python tools/blender_newparts_test.py -- <car.model> <out folder>
 
 1. A new object (a cube with a new Blur material and a new picture) under an element.
-2. A material slot added to an imported mesh, with some of its faces moved into it.
+2. A material slot added to an imported mesh, with some of its faces moved into it, and
+   the same slot in the mesh of the next detail level, with fewer faces.
 3. An existing part's slot switched to another effect the model has (a new part takes
    its faces, the old one stops being drawn).
 4. An effect the model doesn't have: must be reported and skipped.
@@ -55,7 +56,7 @@ def main():
     for obj in list(bpy.data.objects):
         bpy.data.objects.remove(obj)
     mod = load_addon()
-    bpy.ops.import_scene.blur_model(filepath=path)
+    bpy.ops.import_scene.blur_model(filepath=path, all_lods=True)
     root = next(o for o in bpy.data.objects if "blur_model" in o)
     coll = root.users_collection[0]
     bpy.context.view_layer.objects.active = root
@@ -78,14 +79,20 @@ def main():
     mod.materials.assign_image(mat, "g_MeshTexture", pic)
     me.materials.append(mat)
 
-    # 2. a new slot on the bonnet mesh: half its faces become glass
-    meshes = [o for o in bpy.data.objects if o.type == "MESH" and "blur_parts" in o and not o.get("blur_shadow")]
+    # 2. a new slot on the bonnet mesh: half its faces become glass, and seen from farther away a tenth
+    everything = [o for o in bpy.data.objects if o.type == "MESH" and "blur_parts" in o and not o.get("blur_shadow")]
+    meshes = [o for o in everything if o["blur_lod"] == 0]
     bonnet = next(o for o in meshes if "bonnet" in o.name.lower())
+    bonnet_element = bonnet["blur_element"]
+    farther = next(o for o in everything if o["blur_lod"] == 1 and o["blur_element"] == bonnet_element)
     glass = next(m for m in bpy.data.materials if mod.materials.material_effect(m).lower().startswith("veh_glass"))
-    bonnet.data.materials.append(glass)
-    new_slot = len(bonnet.data.materials) - 1
-    for poly in bonnet.data.polygons[: len(bonnet.data.polygons) // 2]:
-        poly.material_index = new_slot
+    glass_faces = []
+    for mesh, share in ((bonnet, 2), (farther, 10)):
+        mesh.data.materials.append(glass)
+        chosen = mesh.data.polygons[: len(mesh.data.polygons) // share]
+        for poly in chosen:
+            poly.material_index = len(mesh.data.materials) - 1
+        glass_faces.append(len(chosen))
 
     # 3. switch a door's first slot to the Matt effect (tyres use it)
     door = next(o for o in meshes if "door_left" in o.name.lower())
@@ -128,6 +135,10 @@ def main():
     check("one box per part", len(rl["bounds_a"]["items"]) == len(rl["static"]["items"]))
     lod = rl["lod_a"]
     check("visibility rows have a bit per part", lod["b"] == (len(rl["static"]["items"]) + 7) // 8)
+    pane = next(p for p in pb if p.element == bonnet_element and effect_of(b, p).lower().startswith("veh_glass"))
+    indices = np.frombuffer(parts.index_buffer(b, pane.ib)["blob"]["data"], np.uint16)
+    drawn = [len(parts.triangles(indices[start:start + count], pane.primitive)) for start, count, _, _ in pane.lods]
+    check(f"the new glass has detail levels of its own ({glass_faces} faces -> {drawn})", drawn[:2] == glass_faces and set(drawn[2:]) == {drawn[1]})
     check("the new picture is stored", any(t["name"] == "spoiler_carbon" for t in b["scene"]["keyed"]))
 
     for obj in list(bpy.data.objects):

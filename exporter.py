@@ -20,7 +20,9 @@ normals; after Clear Custom Split Normals, Blender's own normals are written.
 Detail levels: a part's level n comes from the "LOD<n>" mesh if it was
 imported, else from the next more detailed level that is there (so editing
 only the LOD0 mesh draws the edit at every distance). Levels the part didn't
-use stay unused. Parts that draw exactly as before keep their bytes.
+use stay unused. Parts that draw exactly as before keep their bytes. An added
+part has a level n of its own when the "LOD<n>" mesh of that element has a slot
+with the same material; without any, it is drawn in full at every distance.
 
 Placement: meshes are measured against where the file places their element
 ("blur_matrix" on the element empties), so moving, turning or scaling a part
@@ -371,13 +373,13 @@ def _export_model(context, root, source, out_path, resting):
     pieces = {}            # key -> lod -> [(rows, triangles or None)]
     slot_material = {}     # key -> (material, where, level) from the most detailed level seen
     names = {}             # key -> object name, for the report
-    new_parts = {}         # (element, effect, material name) -> [template, material, where, [(rows, tris)]]
+    new_parts = {}         # (element, effect, material name) -> [template, material, where, {lod: [(rows, tris)]}]
     removed = set()        # parts drawn with another effect or on another element now (their
                            # faces become a new part), and parts deleted in Blender
     present = {}           # key -> detail levels with a mesh in Blender
     notes = []
 
-    def new_piece(obj, mesh, slot, element, mat, name):
+    def new_piece(obj, mesh, slot, element, mat, name, lod=0):
         effect = materials.material_effect(mat) if mat else ""
         if not effect:
             notes.append(f"{name}: no Blur material, skipped (Material Properties > Blur Material)")
@@ -395,8 +397,8 @@ def _export_model(context, root, source, out_path, resting):
         rows, tris = _encode_slot(sd, template, mesh, slot, name, own=False)
         if tris is None:
             return
-        entry = new_parts.setdefault((element, effect.lower(), mat.name), [template, mat, name, []])
-        entry[3].append((rows, tris))
+        entry = new_parts.setdefault((element, effect.lower(), mat.name), [template, mat, name, {}])
+        entry[3].setdefault(lod, []).append((rows, tris))
 
     for obj in objects:
         if obj.type != "MESH" or "blur_collision" in obj:
@@ -407,7 +409,7 @@ def _export_model(context, root, source, out_path, resting):
             mesh = _Mesh(obj, depsgraph, _element_space(obj, root, empties, element, placed, resting))
             for slot in sorted(set(np.unique(mesh.tri_mat).tolist())):
                 mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
-                new_piece(obj, mesh, slot, element, mat, f"{obj.name}, slot {slot + 1}")
+                new_piece(obj, mesh, slot, element, mat, f"{obj.name}, slot {slot + 1}", int(obj.get("blur_lod", 0)))
             continue
         keys = str(obj["blur_parts"]).split(";")
         lod = int(obj.get("blur_lod", 0))
@@ -425,10 +427,10 @@ def _export_model(context, root, source, out_path, resting):
             continue
         mesh = _Mesh(obj, depsgraph, _element_space(obj, root, empties, None, placed, resting))
         for slot in sorted(set(np.unique(mesh.tri_mat).tolist()) - set(range(len(keys)))):
-            # a slot added in Blender: a new part (most detailed level only)
+            # a slot added in Blender: a new part. A slot with the same material in the object of another
+            # detail level is that level of it; without one, all levels show the most detailed
             mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
-            if lod == 0:
-                new_piece(obj, mesh, slot, element, mat, f"{obj.name}, slot {slot + 1}")
+            new_piece(obj, mesh, slot, element, mat, f"{obj.name}, slot {slot + 1}", lod)
         for slot, key in enumerate(keys):
             part = by_key.get(key)
             if part is None:
@@ -509,14 +511,20 @@ def _export_model(context, root, source, out_path, resting):
                 parts.remove_part(by_key[key])
         # new parts last: adding one renumbers the parts drawn after it
         made = []
-        for (element, _effect, _mat), (template, mat, where, items) in new_parts.items():
-            rows, tris, at = [], [], 0
-            for r, t in items:
-                rows.append(r)
-                tris.append(t + at)
-                at += len(r)
+        for (element, _effect, _mat), (template, mat, where, levels) in new_parts.items():
+            if 0 not in levels:
+                notes.append(f"{where}: only in a farther detail level, left out")
+                continue
+            rows, lods, at = [], [], 0
+            for level in range(max(levels) + 1):
+                tris = []
+                for r, t in levels.get(level, []):
+                    rows.append(r)
+                    tris.append(t + at)
+                    at += len(r)
+                lods.append(np.concatenate(tris) if tris else None)
             current = next(p for p in parts.parts(sd.scene) if p.record is template.record)
-            record = parts.add_part(sd.scene, current, element, np.concatenate(rows), [np.concatenate(tris)])
+            record = parts.add_part(sd.scene, current, element, np.concatenate(rows), lods)
             made.append((record, mat, where))
         now = parts.parts(sd.scene)
         for record, mat, where in made:

@@ -44,7 +44,7 @@ byte for byte the original.
 - **New parts.** Faces in a new material slot, and new meshes under the model, become new parts, one for each Blur material. Their effect has
   to be one that the model already uses. If it isn't, the export lists those that are.
 - **Levels of detail.** A mesh called `LOD1` to `LOD3` is used for its level. Without one, the edit of the most detailed level is drawn from
-  far away, too.
+  far away, too. A new material slot can have levels as well: give the `LOD` mesh of the same part a slot with the same material.
 - **Collision.** Hulls that you change, scale, move or delete, and bodies that you move. (A body keeps one shape at least.)
 - **Animations** stay out of it: a part that is animated is written where the file has it. How it moves goes into a
   [`.cycle`](ANIMATIONS.md).
