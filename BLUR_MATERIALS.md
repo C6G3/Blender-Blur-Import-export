@@ -14,6 +14,7 @@ letter removes the same inputs and vertex data in every family). Descriptions of
 - [How an effect name is built](#how-an-effect-name-is-built)
 - [Inputs](#inputs)
 - [How lights work](#how-lights-work)
+- [How dials and screens work](#how-dials-and-screens-work)
 - [How damage works](#how-damage-works)
 - [Vehicle effects](#vehicle-effects)
 - [World and prop effects](#world-and-prop-effects)
@@ -137,6 +138,25 @@ Read from the compiled `veh_Light_c_h` shader and the game's lamp parts.
 - In Blender, move a lamp's `UV On / Dents` together with its `UVMap`, or the glow lands in
   the wrong place.
 
+## How dials and screens work
+
+Read from the compiled `veh_Neon` shader and the game's own cars, and tried in the game.
+
+- **The dials in the cabin are drawn with `veh_Neon_c_g_h`**, the effect of the licence plates.
+  A screen needs no other material.
+- **The picture says how much each spot glows.** Where the alpha of `g_MeshTexture` is 1 it glows
+  whatever light there is, where it is 0 it is shaded like any other part. What glows comes out
+  about 1.5 times as bright as in the picture.
+- **`g_vMtlParameters` 0 and 1 are the mirror**, facing you and at a flat angle. The usual 0.194
+  and 1 suit a licence plate. For a display take 0 and 0.
+- **The game sets the brightness only for lamps and licence plates** (`g_vRenderColour`, 4th
+  value, the number that switches the lamps). Dials in `e_interior` get what the lamp drawn
+  before them had, so they can go dark for a moment while other cars are near.
+- **Live dials need a plugin.** [BlurCef](https://github.com/C6G3/BlurCEF) shows a web page in
+  place of such a picture, and keeps it lit. It replaces the whole picture. So give all dials
+  and displays of a car one of their own, with a name that no other car uses. The game's cars
+  often have window prints and stickers on the same one.
+
 ## How damage works
 
 Read from the compiled car shaders (`veh_Paint_a_b_c`, `veh_Default_b_f`…). The game bends a
@@ -174,7 +194,7 @@ model; they can't be edited in Blender yet.
 | `veh_Alloy` | Wheel rims (and some metal trim): shiny metal, no damage data. | [`veh_Alloy_a_b_f`](#veh_alloy_a_b_f), [`veh_Alloy_a_f`](#veh_alloy_a_f), [`veh_Alloy_b_f`](#veh_alloy_b_f), [`veh_Alloy_f`](#veh_alloy_f) |
 | `veh_Glass` | Windows and lamp covers. The colour texture's alpha gives tint and opaque areas; on damage the crack normal map and shattered pattern appear. | [`veh_Glass_a_c`](#veh_glass_a_c), [`veh_Glass_a_c_d`](#veh_glass_a_c_d), [`veh_Glass_a_c_d_h`](#veh_glass_a_c_d_h), [`veh_Glass_a_c_h`](#veh_glass_a_c_h), [`veh_Glass_c`](#veh_glass_c), [`veh_Glass_c_d`](#veh_glass_c_d), [`veh_Glass_c_d_h`](#veh_glass_c_d_h), [`veh_Glass_c_h`](#veh_glass_c_h), [`veh_Glass_d`](#veh_glass_d) |
 | `veh_Light` | Head, tail, brake, reverse and indicator lamps: one texture holds each lamp off, on and smashed, and the game cross-fades between them (see [How lights work](#how-lights-work)). | [`veh_Light_c`](#veh_light_c), [`veh_Light_c_h`](#veh_light_c_h) |
-| `veh_Neon` | Self-lit parts, mainly licence plates (`cali_…`, `uk_…` plate textures). | [`veh_Neon_c`](#veh_neon_c), [`veh_Neon_c_g`](#veh_neon_c_g), [`veh_Neon_c_g_h`](#veh_neon_c_g_h), [`veh_Neon_c_h`](#veh_neon_c_h) |
+| `veh_Neon` | Parts that glow by themselves: licence plates (`cali_…`, `uk_…` plate textures), and the dials and screens in the cabin (see [How dials and screens work](#how-dials-and-screens-work)). | [`veh_Neon_c`](#veh_neon_c), [`veh_Neon_c_g`](#veh_neon_c_g), [`veh_Neon_c_g_h`](#veh_neon_c_g_h), [`veh_Neon_c_h`](#veh_neon_c_h) |
 | `veh_Alpha` | Transparent or cut-out details: decals, stickers, mesh grilles. | [`veh_Alpha`](#veh_alpha), [`veh_Alpha_c`](#veh_alpha_c), [`veh_Alpha_c_h`](#veh_alpha_c_h) |
 | `veh_Shadow` | The shadow hull: a simple closed mesh (positions only) the game draws the car's shadow with. Imported into the hidden *Shadow* collection. | [`veh_Shadow`](#veh_shadow) |
 
