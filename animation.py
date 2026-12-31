@@ -37,24 +37,24 @@ def part_name(obj):
 def part_objects(root):
     """The empties that stand for the model's parts, parents first: also those that hang on an object of your own."""
     near = set(root.children_recursive).union(*(coll.all_objects for coll in root.users_collection))
-    found = [obj for obj in near if obj.type == "EMPTY" and obj.get("blur_element", -1) >= 0
+    found = [obj for obj in near if obj.type == "EMPTY" and (obj.get("blur_element", -1) >= 0 or "blur_new" in obj)
              and "blur_collision" not in obj and model_root(obj) in (root, None)]
-    return sorted(found, key=lambda obj: (obj["blur_element"], obj.name))
+    return sorted(found, key=lambda obj: (obj.get("blur_element", 1 << 30), obj.name))
 
 
 def _parents(objects, root):
     """What each part hangs on in the game: another part, or the model itself."""
-    numbered = {obj["blur_element"]: obj for obj in reversed(objects)}
+    numbered = {obj["blur_element"]: obj for obj in reversed(objects) if "blur_element" in obj}
+    every = set(objects)
     out = {}
     for obj in objects:
-        number = obj.get("blur_parent")
-        if number is not None:
-            out[obj] = numbered.get(number, root)
-            continue
-        above = obj.parent  # imported before 0.3.0, when the number wasn't kept: as it hangs in Blender
-        while above is not None and above != root and numbered.get(above.get("blur_element", -1)) != above:
+        above = obj.parent
+        while above is not None and above != root and above not in every:
             above = above.parent
-        out[obj] = above or root
+        if above in every or obj.parent == root:
+            out[obj] = above            # as it hangs in Blender, which is how the model is written, too
+        else:                           # on an object of the user's own that hangs on no part
+            out[obj] = numbered.get(obj.get("blur_parent", -1), root)
     return out
 
 
@@ -79,7 +79,7 @@ def _is_animated(block):
 def part_of(obj):
     """The part that an object of a model belongs to: the empty itself, or the one its mesh hangs on."""
     while obj is not None and "blur_model" not in obj:
-        if obj.type == "EMPTY" and obj.get("blur_element", -1) >= 0 and "blur_collision" not in obj:
+        if obj.type == "EMPTY" and (obj.get("blur_element", -1) >= 0 or "blur_new" in obj) and "blur_collision" not in obj:
             return obj
         obj = obj.parent
     return None

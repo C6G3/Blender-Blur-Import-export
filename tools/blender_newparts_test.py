@@ -7,7 +7,10 @@
    the same slot in the mesh of the next detail level, with fewer faces.
 3. An existing part's slot switched to another effect the model has (a new part takes
    its faces, the old one stops being drawn).
-4. An effect the model doesn't have: must be reported and skipped.
+4. An effect the model doesn't have, on a new object: must be reported and skipped.
+5. A part switched to an effect of the game's cars that the model doesn't have: it is added, no face is lost, and an
+   empty texture slot is plain.
+6. A part switched to an effect that nothing in the model is like: it keeps its faces.
 The result must read back, hold the new parts with the right effects and import again.
 """
 
@@ -43,6 +46,51 @@ def read_scene(path):
 def effect_of(s, p):
     table = p.rl["values"] if "values" in p.rl else p.rl["materials"]["values"]
     return p.rl["materials"]["types"][table["sets"][p.values]["type"]]["effect"]
+
+
+def drawn_faces(meshes):
+    return sum(len(o.data.polygons) for o in meshes)
+
+
+def pictures(mod, objects, effect):
+    """What the textures of the materials with this effect are called, for each input."""
+    out = {}
+    for obj in objects:
+        for slot in obj.material_slots:
+            if mod.materials.material_effect(slot.material).lower() == effect.lower():
+                for node in slot.material.node_tree.nodes:
+                    if node.type == "TEX_IMAGE" and node.image:
+                        out.setdefault(node.name, set()).add(node.image.name.split(".")[0])
+    return out
+
+
+def switch(mod, path, out, effect, wanted):
+    """Imports `path`, gives one part of its body another effect, exports: (faces before, meshes after, the notes)."""
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    bpy.ops.import_scene.blur_model(filepath=path)
+    root = next(o for o in bpy.data.objects if "blur_model" in o)
+    meshes = [o for o in bpy.data.objects if o.type == "MESH" and "blur_parts" in o and not o.get("blur_shadow")]
+    obj, slot = next((o, i) for o in meshes for i, s in enumerate(o.material_slots)
+                     if mod.materials.material_effect(s.material).lower().startswith(wanted)
+                     and any(p.material_index == i for p in o.data.polygons))
+    mat = obj.material_slots[slot].material.copy()
+    obj.material_slots[slot].material = mat
+    mod.materials.setup_material(mat, effect)
+    for node in mat.node_tree.nodes:
+        if node.type == "TEX_IMAGE" and node.name != mod.materials.PREVIEW_NODE:
+            node.image = None
+    before = drawn_faces(meshes)
+    _summary, notes = mod.exporter.export_model(bpy.context, root, path, out)
+    for note in notes:
+        print("  note:", note)
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    for img in list(bpy.data.images):
+        bpy.data.images.remove(img)
+    bpy.ops.import_scene.blur_model(filepath=out)
+    after = [o for o in bpy.data.objects if o.type == "MESH" and "blur_parts" in o and not o.get("blur_shadow")]
+    return before, after, notes
 
 
 def check(label, ok):
@@ -150,6 +198,24 @@ def main():
     ext = [o for o in bpy.data.objects if o.type == "MESH" and o.name.lower().startswith("e_exterior")]
     zs = [max((o.matrix_world @ v.co).z for v in o.data.vertices) for o in ext]
     print("  exterior mesh top", np.round(zs, 2))
+
+    # 5. an effect of other cars
+    has = {e.lower() for e in mod.exporter.effects_of(path)}
+    absent = next(e for e in mod.materials.presets() if e.lower().startswith("veh_matt") and e.lower() not in has
+                  and mod.materials.texture_inputs(e) == ["g_MeshTexture"] and "_c_" in e.lower())
+    before, after, notes = switch(mod, path, out, absent, "veh_neon")
+    check(f"{absent}, which the model doesn't have: no face is lost ({before} -> {drawn_faces(after)})", before == drawn_faces(after))
+    check("... it is in the model now", absent.lower() in {e.lower() for e in mod.exporter.effects_of(out)})
+    check("... and the export says so", any("added to the model as a new effect" in n for n in notes))
+    shown = pictures(mod, after, absent)
+    check(f"... and its empty slot is plain ({shown})", shown.get("g_MeshTexture") == {"plain_grey"})
+    before, after, notes = switch(mod, path, out, "veh_Matt_c_f_h.fx", "veh_neon")
+    check("an empty slot for bumps is flat", "plain_nrm" in pictures(mod, after, "veh_Matt_c_f_h.fx").get("g_BumpTexture", ()))
+
+    # 6. nothing in the model is like it
+    before, after, notes = switch(mod, path, out, "Water_NL_NV.fx", "veh_neon")
+    check(f"nothing like it in the model: the part stays ({before} -> {drawn_faces(after)})", before == drawn_faces(after))
+    check("... and the export says so", any("it keeps veh_Neon".lower() in n.lower() for n in notes))
 
 
 main()

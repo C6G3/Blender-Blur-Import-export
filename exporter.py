@@ -30,7 +30,8 @@ or its empty moves the part's vertices. Animated parts are taken where the file
 has them: their movement is written by animation.py.
 
 Materials: for each part, the material in its slot (most detailed level) must
-use the part's own effect (another effect makes it a new part); its number
+use the part's own effect (another effect makes it a new part, and an effect of
+the game's cars that this one lacks is added to it: parts.with_effect); its number
 inputs and texture slots are written into the part's material values. Parts
 that shared material values but have different materials now get their own. A texture slot can take any image the model
 holds, or a new picture: a .dds is stored as it is, other pictures are
@@ -41,6 +42,7 @@ are written into the Coll chunk ("blur_shape" on each collision object says
 which shape it is); other collision edits are listed as not written.
 """
 
+import dataclasses
 import copy
 import re
 import struct
@@ -48,11 +50,12 @@ import struct
 import bmesh
 import bpy
 import numpy as np
-from mathutils import Matrix, kdtree
+from mathutils import Matrix, Vector, kdtree
 
-from . import animation, importer, materials
-from .blur import chunks, collision, dds, parts, scene, textures
+from . import animation, importer, light, materials
+from .blur import chunks, collision, dds, parts, scene, textures, tree
 from .blur import model as blurmodel
+from .blur import names as part_names
 from .importer import model_root
 
 
@@ -72,7 +75,7 @@ def _model_objects(root):
                                                         or "blur_element" in obj and model_root(obj) is None):
                 out.append(obj)
                 seen.add(obj)
-    return out
+    return [obj for obj in out if "blur_unused" not in obj]     # (another car's shapes, in a car that is built on a donor)
 
 
 def _parent_element(obj, root):
@@ -80,8 +83,8 @@ def _parent_element(obj, root):
     or outside the model)."""
     o = obj.parent
     while o is not None and o is not root:
-        if o.type == "EMPTY" and "blur_element" in o and "blur_collision" not in o:
-            return int(o["blur_element"])
+        if is_part(o):
+            return number_of(o)
         o = o.parent
     return None
 
@@ -97,15 +100,105 @@ def _world(obj, resting=None):
     return _world(obj.parent, resting) @ m if obj.parent is not None else m
 
 
+# While a model is exported whose list of parts changes: the new number of each part, {number in the file: new one}, and
+# those of the parts added in Blender, {name of the empty: number}
+_numbers, _new_numbers = {}, {}
+
+
+def is_part(obj):
+    """Whether an object is an empty that stands for a part of the model: one of the file's, or an added one."""
+    return obj.type == "EMPTY" and ("blur_element" in obj or "blur_new" in obj) and "blur_collision" not in obj
+
+
+def number_of(obj):
+    """The number of an object's part in the list that is being written, or -1."""
+    if "blur_new" in obj:
+        return _new_numbers.get(obj.name, -1)
+    number = int(obj.get("blur_element", -1))
+    return _numbers.get(number, number)
+
+
+def _file_place(m):
+    """(rotation as three rows, position) in Blur's axes of a placement in Blender, without its scale."""
+    m = importer.SWAP @ m @ importer.SWAP
+    location, turn, _scale = m.decompose()
+    r = turn.to_matrix()
+    return [[r[j][i] for j in range(3)] for i in range(3)], tuple(location)
+
+
+def _changed_tree(data, root, objects, resting, notes):
+    """The file with the list of parts as it is in Blender: added, renamed, hung elsewhere, with another zero point.
+    Remembers their new numbers for number_of(). Returns (data, what was done)."""
+    _numbers.clear()
+    _new_numbers.clear()
+    elements = blurmodel.read_elements(data, chunks.parse(data))
+    empties = sorted((o for o in objects if is_part(o)), key=lambda o: (o.get("blur_element", 1 << 30), o.name))
+    names, parents, places, added, carried = {}, {}, {}, {}, set()
+
+    def above(obj):
+        """The part that this one hangs on in Blender: its empty, or the root, or None (torn off, or on an object of the
+        user's own that hangs on no part)."""
+        o = obj.parent
+        while o is not None and o is not root and not is_part(o):
+            o = o.parent
+        return None if o is root and obj.parent is not root else o
+
+    for obj in empties:
+        if "blur_new" in obj:
+            name = animation.part_name(obj)
+            rotation, position = _file_place(_world(root).inverted_safe() @ _world(obj, resting))
+            added[obj] = tree.New(name, None, rotation, position)
+            continue
+        n = int(obj["blur_element"])
+        if not 0 <= n < len(elements) or n in names or n in parents or n in places:
+            continue
+        e = elements[n]
+        if str(obj.get("blur_name", e.name)) not in ("", e.name):
+            names[n] = str(obj["blur_name"])
+        if "blur_matrix" in obj:
+            _turn, position = _file_place(_matrix(obj["blur_matrix"]))
+            if max(abs(a - b) for a, b in zip(position, e.position)) > 1e-5:
+                places[n] = position
+                if "blur_carried" in obj:           # another car's wheel: what is solid of it stands where it turns
+                    carried.add(n)
+        over = above(obj)
+        if "blur_parent" in obj and over is not None:
+            now = over if "blur_new" in over else -1 if over is root else int(over["blur_element"])
+            if now != e.parent and now != n:
+                parents[n] = None if now == -1 else now
+    for obj, new in added.items():
+        over = above(obj)
+        new.parent = added[over] if over in added else None if over in (None, root) else int(over["blur_element"])
+    parents = {n: added.get(p, p) for n, p in parents.items()}
+    if "blur_donor" in root:
+        # lamps that this car doesn't have: a lamp without a mesh would still glow and draw its trail of light
+        there = {int(o["blur_element"]) for o in empties if "blur_element" in o}
+        for n, e in enumerate(elements):
+            what = part_names.meaning(e.name)
+            if n not in there and what is not None and what[0].endswith("light"):
+                names[n] = f"unused_{n}"
+    if not (names or parents or places or added):
+        return data, ""
+    try:
+        data, numbers, made = tree.restructure(data, list(added.values()), names, parents, places, carried)
+    except tree.TreeError as e:
+        raise ExportError(f"the list of parts can't be changed that way: {e}") from e
+    _numbers.update(numbers)
+    _new_numbers.update({obj.name: made[new] for obj, new in added.items()})
+    said = [(len(added), "part(s) added to the list"), (len(names), "renamed"), (len(parents), "hang elsewhere"),
+            (len(places), "with another pivot")]
+    return data, ", ".join(f"{n} {what}" for n, what in said if n)
+
+
 def element_of(obj, root):
     """The Blur element an object belongs to: its own "blur_element", else the nearest parent
     element empty's, else 0 (DefaultElement)."""
-    if "blur_element" in obj and obj["blur_element"] >= 0:
-        return int(obj["blur_element"])
+    if obj.get("blur_element", -1) >= 0:
+        return number_of(obj)
     o = obj.parent
     while o is not None and o is not root:
-        if o.type == "EMPTY" and "blur_element" in o:
-            return int(o["blur_element"])
+        if is_part(o):
+            return number_of(o)
         o = o.parent
     return 0
 
@@ -119,9 +212,11 @@ def _element_space(obj, root, empties, element=None, placed=None, resting=None):
     """Matrix from the object's local space into its Blur element's space, as the file places
     that element: moving or turning an element's empty in Blender moves its part. `placed`:
     element -> the file's placement, for elements whose empty was deleted."""
-    element = obj.get("blur_element", -1) if element is None else element
+    element = number_of(obj) if element is None else element
     empty = empties.get(element)
-    if empty is not None and "blur_matrix" in empty:
+    if empty is not None and "blur_new" in empty and placed:
+        ref = _world(root) @ placed[element]
+    elif empty is not None and "blur_matrix" in empty:
         ref = _world(root) @ _matrix(empty["blur_matrix"])
     elif empty is None and placed and element in placed:
         ref = _world(root) @ placed[element]
@@ -207,8 +302,17 @@ class _Mesh:
                 ids = np.empty(nv, np.int32)
                 attr.data.foreach_get("value", ids)
                 self.vertex_id = ids[loop_vert]
+            self.groups, self.weights = [g.name for g in obj.vertex_groups], None
+            if self.groups:
+                held = np.zeros((nv, len(self.groups)), np.float32)
+                for vertex in me.vertices:
+                    for g in vertex.groups:
+                        if g.group < len(self.groups):
+                            held[vertex.index, g.group] = g.weight
+                self.weights = held[loop_vert]
             self.color = None
             attr = me.color_attributes.get("Color") or me.color_attributes.active_color
+            self.has_light = me.color_attributes.get("Color") is not None
             if attr is not None and attr.domain in ("POINT", "CORNER"):
                 c = np.empty(len(attr.data) * 4, np.float32)
                 attr.data.foreach_get("color", c)
@@ -230,6 +334,45 @@ def _encode_where(rows, where, e, values):
         rows[where, e.offset + 6:e.offset + 8] = 0           # w is 0 in every model
 
 
+def _encode_bones(sd, part, mesh, corners, rows, els, name):
+    """Writes the vertex groups of a person into the corners, where they say something else than what is there."""
+    numbers, weights = parts.find(els, parts.TEXCOORD, 3), parts.find(els, parts.TEXCOORD, 4)
+    if mesh.weights is None or numbers is None or weights is None or numbers.type != parts.UBYTE4 or not parts.bones(part):
+        return
+    want = mesh.weights[corners]
+    used = [g for i, g in enumerate(mesh.groups) if want[:, i].max(initial=0) > 1e-3]
+    unknown = parts.add_bones(part, [g for g in used if g not in parts.bones(part)])
+    known = parts.bones(part)
+    columns = np.zeros((len(rows), len(known)), np.float32)
+    for i, g in enumerate(mesh.groups):
+        if g in known:
+            columns[:, known.index(g)] += want[:, i]
+    if unknown and not columns.any():
+        return
+    rows_there = np.arange(len(rows))
+    have = np.zeros_like(columns)
+    for k in range(4):
+        number = np.minimum(rows[:, numbers.offset + k], len(known) - 1)
+        have[rows_there, number] += rows[:, weights.offset + k] / 255
+    total = columns.sum(1, keepdims=True)
+    columns = np.where(total > 1e-4, columns / np.maximum(total, 1e-4), have)      # in no group at all: as it was
+    changed = np.abs(columns - have).max(1) > 1.5 / 255
+    if not changed.any():
+        return
+    best = np.argsort(-columns, axis=1, kind="stable")[:, :4]
+    if best.shape[1] < 4:
+        best = np.pad(best, ((0, 0), (0, 4 - best.shape[1])))
+        share = np.take_along_axis(columns, best, 1)
+        share[:, columns.shape[1]:] = 0
+    else:
+        share = np.take_along_axis(columns, best, 1)
+    whole = np.floor(share / share.sum(1, keepdims=True) * 255 + 1e-3).astype(np.int32)
+    whole[:, 0] += 255 - whole.sum(1)                   # together they are always 255, the largest first
+    best = np.where(whole > 0, best, 0)
+    rows[changed, numbers.offset:numbers.offset + 4] = best[changed].astype(np.uint8)
+    rows[changed, weights.offset:weights.offset + 4] = whole[changed].astype(np.uint8)
+
+
 def _encode_slot(sd, part, mesh, slot, name, own=True):
     """(vertex rows, triangles) of the faces in `slot` of `mesh`, in the part's vertex format.
     `own`: the faces belong to `part` (vertices it had keep their data); else `part` is only
@@ -241,7 +384,7 @@ def _encode_slot(sd, part, mesh, slot, name, own=True):
     if not len(corners):
         return np.zeros((0, stride), np.uint8), None
     els = sd.layout(part)
-    old = sd.rows(part.vb)[part.base:part.base + part.span]
+    old = part.vertices if part.vertices is not None else sd.rows(part.vb)[part.base:part.base + part.span]
     pos_el = parts.find(els, parts.POSITION)
     pos = mesh.pos[corners]
     if pos_el is None:
@@ -271,11 +414,23 @@ def _encode_slot(sd, part, mesh, slot, name, own=True):
         flat = np.repeat(area < 1e-7, 3)
         keep = flat | (kept if mesh.custom_normals else np.zeros_like(kept))
         _encode_where(rows, ~keep if len(old) else np.ones_like(keep), e, mesh.nrm[corners])
-    for i, uv in enumerate(mesh.uvs):
+    pairs = {i: uv[corners] for i, uv in enumerate(mesh.uvs)}
+    second = dict(mesh.second_uvs)
+    if not own and 0 in pairs:
+        # a new part: what the mesh doesn't say would be the place on the picture of the part it is made like
+        for i in (1, 3):                    # (3: where the glowing picture of an animated neon lies)
+            if i not in pairs or not np.ptp(pairs[i], axis=0).any():
+                pairs[i] = pairs[0]
+        # the second pairs: a lamp's other pictures, where the dents and cracks of paint and glass go, a second layer
+        if _part_effect(part).lower().startswith(("veh_light", "veh_paint", "veh_glass", "mesheffect", "default", "scroll")):
+            for i in (0, 1):
+                if i not in second or not np.ptp(second[i][corners], axis=0).any():
+                    second[i] = mesh.uvs[0]
+    for i, uv in pairs.items():
         e = parts.find(els, parts.TEXCOORD, i)
         if e is not None and e.type in (parts.HALF2, parts.HALF4, parts.FLOAT3, parts.FLOAT4):
-            parts.encode(rows, e, uv[corners])
-    for i, uv in mesh.second_uvs.items():           # 3rd/4th numbers ("UV On / Dents"...)
+            parts.encode(rows, e, uv)
+    for i, uv in second.items():                    # 3rd/4th numbers ("UV On / Dents"...)
         e = parts.find(els, parts.TEXCOORD, i)
         if e is not None and e.type in (parts.HALF4, parts.FLOAT4):
             values = parts.decode(rows, e, 4)
@@ -284,11 +439,17 @@ def _encode_slot(sd, part, mesh, slot, name, own=True):
             values[:, 2:4] = uv[corners]
             _encode_where(rows, moved, e, values)
     e = parts.find(els, parts.COLOR)
-    if e is not None and mesh.color is not None:
+    if e is not None and not own and not mesh.has_light and _part_effect(part).lower().startswith("veh_"):
+        # a car's daylight: what another program keeps in its vertex colours isn't that
+        parts.encode(rows, e, np.tile(np.array(light.NEUTRAL, np.float32)[[2, 1, 0, 3]], (len(rows), 1)))
+    elif e is not None and mesh.color is not None:
         colour = mesh.color[corners]
         # Blender's byte colours round: within 1.5/255 of the old colour keeps the old bytes
         repainted = np.abs(colour - parts.decode(rows, e, 4)).max(axis=1) > 1.5 / 255
         _encode_where(rows, repainted, e, colour)
+    _encode_bones(sd, part, mesh, corners, rows, els, name)
+    if part.group:
+        parts.write_tangents(rows, els, np.arange(len(rows)).reshape(-1, 3)[:, [0, 2, 1]], part.group)
     verts, numbers = _unique_rows(rows)
     if len(verts) > 0xFFFF:
         raise ExportError(f"{name}: {len(verts)} vertices in one part, at most 65535 fit — split it")
@@ -341,11 +502,24 @@ def _imported(root, sd, objects):
     return out
 
 
+# notes that only say what was done, with nothing to put right
+NEWS = (": added to the model as ", ": drawn with ")
+# notes that tell of something that isn't in the file as it is in Blender
+LOST = ("left out", "can't be added", "nothing can be added", ", kept", "written", "keeps ", "stays where it was", "doesn't have")
+
+
+def _short(effect):
+    return effect.rsplit(".", 1)[0]
+
+
 def _part_effect(part):
-    table = _values_table(part.rl)
-    if part.values >= len(table["sets"]):
-        return ""
-    return part.rl["materials"]["types"][table["sets"][part.values]["type"]]["effect"]
+    return parts.effect(part)
+
+
+def effects_of(path):
+    """The effects that the parts of a .model file are drawn with."""
+    with open(path, "rb") as fh:
+        return parts.effects_in(importer.SceneData(fh.read()).scene)
 
 
 def export_model(context, root, source, out_path):
@@ -357,11 +531,12 @@ def export_model(context, root, source, out_path):
 def _export_model(context, root, source, out_path, resting):
     with open(source, "rb") as fh:
         data = fh.read()
+    objects = _model_objects(root)
+    notes = []
+    data, tree_summary = _changed_tree(data, root, objects, resting, notes)
     sd = importer.SceneData(data)
     by_key = {p.key: p for p in sd.parts}
-    objects = _model_objects(root)
-    empties = {o["blur_element"]: o for o in objects
-               if o.type == "EMPTY" and "blur_element" in o and "blur_collision" not in o}
+    empties = {number_of(o): o for o in objects if is_part(o)}
     placed = {i: importer.element_matrix(e)
               for i, e in enumerate(blurmodel.read_elements(data, chunks.parse(data)))}
     for obj in objects:
@@ -376,29 +551,96 @@ def _export_model(context, root, source, out_path, resting):
     new_parts = {}         # (element, effect, material name) -> [template, material, where, {lod: [(rows, tris)]}]
     removed = set()        # parts drawn with another effect or on another element now (their
                            # faces become a new part), and parts deleted in Blender
+    as_before = {}         # new part -> the part it was, when only its effect is another one now
+    switched = {}          # key -> what a part with another effect now is made like, or None when it can't be
     present = {}           # key -> detail levels with a mesh in Blender
-    notes = []
+    lacking = []           # effects that can't be added, with nothing like them in the model
+    templates = {}         # (part, effect) -> that part with that effect, see added_effect()
+    there = {e.lower() for e in available}
+    added = []             # effects that the model didn't have
 
-    def new_piece(obj, mesh, slot, element, mat, name, lod=0):
+    def drawn_at(element):
+        """The parts that are drawn at an element, those that show from everywhere first."""
+        def shown(p):
+            bounds = p.rl["bounds_a"]["items"]
+            return bounds[p.number]["box"][6:8] if p.number < len(bounds) else [0, 0]
+        there = [p for p in sd.parts if p.kind == "static" and p.element == element and not parts.is_shadow(sd.layout(p))]
+        return sorted(there, key=lambda p: (max(shown(p)[0], 0), -shown(p)[1], p.number))
+
+    def template_for(mat, element, name, otherwise="it is left out", like=None):
+        """The part that a new one with this material is made like; None, with a note, when there is none. `like`: the
+        part whose faces it takes over."""
         effect = materials.material_effect(mat) if mat else ""
         if not effect:
-            notes.append(f"{name}: no Blur material, skipped (Material Properties > Blur Material)")
+            notes.append(f"{name}: no Blur material, {otherwise} (Material Properties > Blur Material)")
+            return None
+        found = [t for t in parts.templates(sd.scene, effect) if t.reaches(element)]
+        near = next((t for t in found if t.element == element), None)
+        if near is not None and like is None:
+            return near
+        hosts = [like] if like is not None else drawn_at(element)
+        if not hosts and not found:
+            hosts = [p for p in sd.parts if p.kind == "static" and p.reaches(element) and not parts.is_shadow(sd.layout(p))]
+        recipe = materials.recipes().get(effect.lower())
+        if recipe is not None and parts.bends(recipe):
+            hosts = sorted(hosts, key=lambda p: not parts.can_bend(sd.scene, p))
+        for host in hosts:
+            template = added_effect(host, effect, name)
+            if template is not None:
+                return template
+        for one in [effect] + materials.stand_ins(effect, available):
+            found = [t for t in parts.templates(sd.scene, one) if t.reaches(element)]
+            if found:
+                if one.lower() != effect.lower():
+                    notes.append(f"{name}: {_short(effect)} can't be added to this model, so it is drawn with {_short(one)}")
+                return next((t for t in found if t.element == element), found[0])
+        notes.append(f"{name}: {_short(effect)} can't be added to this model, so {otherwise}")
+        lacking.append(effect)
+        return None
+
+    def added_effect(host, effect, name):
+        """A template like `host` with an effect of the game's, which the model needn't have yet; None if that can't be."""
+        recipe, own = materials.recipes().get(effect.lower()), materials.recipes().get(parts.effect(host).lower())
+        if recipe is None or own is None or recipe["group"] != own["group"]:
+            return None
+        if parts.bends(recipe) and not parts.can_bend(sd.scene, host):
+            # nothing says which way it would bend: any number would tie it to a bumper or a lid
+            other = materials.without_bending(effect)
+            if other is None:
+                return None
+            recipe = materials.recipes()[other]
+        low = recipe["name"].lower()
+        if (host.key, low) not in templates:
+            try:
+                templates[host.key, low] = parts.with_effect(sd.scene, host, recipe, materials.usual_numbers(low))
+            except parts.PartsError:
+                templates[host.key, low] = None
+        if templates[host.key, low] is not None:
+            if low != effect.lower():
+                notes.append(f"{name}: drawn with {_short(recipe['name'])}, which is {_short(effect)} for a part that "
+                             "doesn't bend with the bodywork in a crash")
+            if low not in there and low not in added:
+                added.append(low)
+                notes.append(f"{_short(recipe['name'])}: added to the model as a new effect")
+        return templates[host.key, low]
+
+    def new_piece(obj, mesh, slot, element, mat, name, lod=0, template=None):
+        template = template or template_for(mat, element, name)
+        if template is None:
             return
-        found = parts.templates(sd.scene, effect)
-        if not found:
-            notes.append(f"{name}: {effect} isn't used anywhere in this model, so it can't be added yet; "
-                         f"this model has: {', '.join(e.rsplit('.', 1)[0] for e in available)}")
-            return
-        found = [t for t in found if t.reaches(element)]
-        if not found:
-            notes.append(f"{name}: {effect} isn't used in that part of the model, so it can't be added there yet")
-            return
-        template = next((t for t in found if t.element == element), found[0])
         rows, tris = _encode_slot(sd, template, mesh, slot, name, own=False)
         if tris is None:
             return
-        entry = new_parts.setdefault((element, effect.lower(), mat.name), [template, mat, name, {}])
+        entry = new_parts.setdefault((element, materials.material_effect(mat).lower(), mat.name), [template, mat, name, {}])
         entry[3].setdefault(lod, []).append((rows, tris))
+
+    # parts whose faces are in several objects (a piece was separated): the ones that stay where they are keep the part
+    stays = set()
+    for obj in objects:
+        if obj.type == "MESH" and "blur_parts" in obj and int(obj.get("blur_lod", 0)) == 0 and len(obj.data.polygons):
+            if _parent_element(obj, root) in (None, element_of(obj, root)):
+                used = {p.material_index for p in obj.data.polygons}
+                stays.update(key for slot, key in enumerate(str(obj["blur_parts"]).split(";")) if slot in used)
 
     for obj in objects:
         if obj.type != "MESH" or "blur_collision" in obj:
@@ -420,10 +662,14 @@ def _export_model(context, root, source, out_path, resting):
         if to is not None and element >= 0 and to != element and lod == 0 and not obj.get("blur_shadow"):
             # put under another element's empty: its parts move to that element
             mesh = _Mesh(obj, depsgraph, _element_space(obj, root, empties, to, placed, resting))
+            going = {}
             for slot in sorted(set(np.unique(mesh.tri_mat).tolist())):
                 mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
-                new_piece(obj, mesh, slot, to, mat, f"{obj.name}, slot {slot + 1}")
-            removed.update(keys)
+                going[slot] = (mat, template_for(mat, to, f"{obj.name}, slot {slot + 1}", "the mesh stays where it was"))
+            if all(template for _mat, template in going.values()):
+                for slot, (mat, template) in going.items():
+                    new_piece(obj, mesh, slot, to, mat, f"{obj.name}, slot {slot + 1}", template=template)
+                removed.update(key for key in keys if key not in stays)
             continue
         mesh = _Mesh(obj, depsgraph, _element_space(obj, root, empties, None, placed, resting))
         for slot in sorted(set(np.unique(mesh.tri_mat).tolist()) - set(range(len(keys)))):
@@ -440,11 +686,21 @@ def _export_model(context, root, source, out_path, resting):
             mat = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
             effect = materials.material_effect(mat) if mat else ""
             if effect and effect.lower() != _part_effect(part).lower() and _part_effect(part):
-                # drawn with another effect now: the faces become a new part, the old one goes
-                if lod == 0:
-                    removed.add(key)
-                    new_piece(obj, mesh, slot, part.element, mat, name)
-                continue
+                # drawn with another effect now: the faces become a new part, and the old one goes. If there can't be a
+                # new one, it stays as it is
+                if key not in switched:
+                    switched[key] = template_for(mat, part.element, name, f"it keeps {_short(_part_effect(part))}", part)
+                if switched[key] is not None:
+                    if lod == 0:
+                        removed.add(key)
+                        new_piece(obj, mesh, slot, part.element, mat, name, template=switched[key])
+                        rows, tris = _encode_slot(sd, part, mesh, slot, name)
+                        if _unchanged(sd, part, rows, {0: tris}):
+                            as_before[part.element, effect.lower(), mat.name] = part
+                    elif (part.element, effect.lower(), mat.name) in new_parts:
+                        new_piece(obj, mesh, slot, part.element, mat, name, lod, template=switched[key])
+                    continue
+                mat = None              # its shape can have changed all the same
             pieces.setdefault(key, {}).setdefault(lod, []).append(_encode_slot(sd, part, mesh, slot, name))
             if key not in slot_material or lod < slot_material[key][2]:
                 slot_material[key] = (mat, name, lod)
@@ -493,6 +749,8 @@ def _export_model(context, root, source, out_path, resting):
         if not _unchanged(sd, part, vertices, have):
             edits[key] = parts.Edit(vertices, lods)   # parts drawn as before keep their bytes
 
+    # (before the buffers are rebuilt)
+    sd_far = {p.key: [sd.triangles(p, level) for level in range(len(p.lods))] for p in as_before.values()}
     model_path = root.get("blur_model", "")
     new_textures = {}
     changed_sets = _apply_materials(sd, by_key, slot_material, model_path, notes, new_textures)
@@ -510,11 +768,21 @@ def _export_model(context, root, source, out_path, resting):
             if key not in emptied:
                 parts.remove_part(by_key[key])
         # new parts last: adding one renumbers the parts drawn after it
+        hosts = {id(t): by_key[key] for (key, _effect), t in templates.items() if t is not None}
         made = []
         for (element, _effect, _mat), (template, mat, where, levels) in new_parts.items():
             if 0 not in levels:
                 notes.append(f"{where}: only in a farther detail level, left out")
                 continue
+            was = as_before.get((element, _effect, _mat))
+            if was is not None and set(levels) == {0} and len(levels[0]) == 1 and template.vertices is not None:
+                # nobody touched its shape: from farther away it is as light as it was
+                for level in range(1, len(was.lods)):
+                    tris = sd_far[was.key][level]
+                    used, numbers = np.unique(tris, return_inverse=True)
+                    levels[level] = [(template.vertices[used].copy(), numbers.reshape(-1, 3))] if len(tris) else []
+                    if len(tris) and template.group:
+                        parts.write_tangents(levels[level][0][0], sd.layout(template), levels[level][0][1], template.group)
             rows, lods, at = [], [], 0
             for level in range(max(levels) + 1):
                 tris = []
@@ -523,22 +791,39 @@ def _export_model(context, root, source, out_path, resting):
                     tris.append(t + at)
                     at += len(r)
                 lods.append(np.concatenate(tris) if tris else None)
-            current = next(p for p in parts.parts(sd.scene) if p.record is template.record)
+            if template.blank is not None:          # with_effect(): it isn't in the model itself
+                host = hosts[id(template)]
+                current = dataclasses.replace(template, number=next(
+                    p.number for p in parts.parts(sd.scene) if p.record is host.record))
+            else:
+                current = next(p for p in parts.parts(sd.scene) if p.record is template.record)
             record = parts.add_part(sd.scene, current, element, np.concatenate(rows), lods)
             made.append((record, mat, where))
         now = parts.parts(sd.scene)
         for record, mat, where in made:
             part = next(p for p in now if p.record is record)
-            _apply_materials(sd, {part.key: part}, {part.key: (mat, where, 0)}, model_path, notes, new_textures)
+            _apply_materials(sd, {part.key: part}, {part.key: (mat, where, 0)}, model_path, notes, new_textures, new=True)
         parts.fill_empty(sd.scene)      # last: the game stops at a buffer with nothing in it
         out = chunks.replace_payload(data, sd.path, scene.write(sd.scene))
-        coll_payload, coll_summary = _export_collision(data, root, objects, depsgraph, notes)
+        coll_payload, coll_summary = _export_collision(
+            data, root, objects, depsgraph, notes, lambda obj, n: _element_space(obj, root, empties, n, placed, resting))
         if coll_payload is not None:
             out = chunks.replace_payload(out, chunks.find_path(chunks.parse(out), "Coll"), coll_payload)
-    except (parts.PartsError, scene.SceneError, collision.CollisionError) as e:
+        # the boxes around the parts that draw or hold something else now
+        touched = {by_key[key].element for key in {*edits, *removed}} | {element for element, _e, _m in new_parts}
+        if coll_payload is not None:
+            touched |= _changed_bodies(data, coll_payload)
+        if "blur_donor" in root:
+            out = tree.fit_boxes(out, anew=True)
+        elif touched:
+            out = tree.fit_boxes(out, sorted(touched))
+    except (parts.PartsError, scene.SceneError, collision.CollisionError, tree.TreeError) as e:
         raise ExportError(str(e)) from e
     with open(out_path, "wb") as fh:
         fh.write(out)
+    if "blur_donor" in root:            # what the donor drew is gone, of course
+        deleted = []
+        removed &= set(present)
     changed = sorted({names.get(k, k) for k in edits})
     shown = ", ".join(changed[:6]) + ("…" if len(changed) > 6 else "")
     gone = sorted({_deleted_name(by_key[k], root) for k in deleted})
@@ -549,14 +834,17 @@ def _export_model(context, root, source, out_path, resting):
                + (f"; {len(removed) - len(deleted)} part(s) moved to another effect or element"
                   if len(removed) > len(deleted) else "")
                + f"; {changed_sets} material(s) changed; {len(new_textures)} new texture(s)"
-               + (f"; collision: {coll_summary}" if coll_summary else ""))
+               + (f"; collision: {coll_summary}" if coll_summary else "")
+               + (f"; {tree_summary}" if tree_summary else ""))
+    if lacking:
+        notes.append(f"The effects that this model has: {', '.join(_short(e) for e in available)}")
     return summary, notes
 
 
 def _deleted_name(part, root):
     """A readable name for a deleted part: its element's empty, if that's still there."""
     for o in root.children_recursive:
-        if o.type == "EMPTY" and o.get("blur_element") == part.element and "blur_collision" not in o:
+        if is_part(o) and number_of(o) == part.element:
             return o.name
     return part.key
 
@@ -578,7 +866,7 @@ def _hull(points):
         res = bmesh.ops.convex_hull(bm, input=bm.verts[:], use_existing_faces=False)
         drop = [v for v in res["geom_interior"] + res["geom_unused"] if isinstance(v, bmesh.types.BMVert)]
         if drop:
-            bmesh.ops.delete(bm, geom=drop, context="VERTS")
+            bmesh.ops.delete(bm, geom=list(dict.fromkeys(drop)), context="VERTS")
         bmesh.ops.triangulate(bm, faces=bm.faces[:])
         bm.verts.index_update()
         verts = [tuple(v.co) for v in bm.verts]
@@ -596,9 +884,48 @@ def _hull(points):
     return verts, out
 
 
-def _export_collision(data, root, objects, depsgraph, notes):
-    """(the Coll chunk's new payload or None, summary) for the collision edits in Blender:
-    convex hulls edited, moved or deleted, bodies moved."""
+def _measured(obj, depsgraph, kind, to_body):
+    """What a collision object says in Blur's words: (size, rotation[9], position, vertices, triangles, its surface as
+    triangles in the body's space). `to_body`: from the object's space to that of the body it is in."""
+    ev = obj.evaluated_get(depsgraph)
+    me = ev.to_mesh()
+    try:
+        points = [v.co.copy() for v in me.vertices]
+        me.calc_loop_triangles()
+        faces = [tuple(t.vertices) for t in me.loop_triangles]
+    finally:
+        ev.to_mesh_clear()
+    if len(points) < 4:
+        raise ExportError("it has fewer than 4 corners")
+    location, turn, scale = to_body.decompose()
+    if kind == "hull":
+        # the numbers of a hull are in the body's space straight away
+        verts, tris = _hull([(p.x, p.z, p.y) for p in (to_body @ q for q in points)])
+        if verts is None:
+            raise ExportError("it is flat")
+        return None, [1, 0, 0, 0, 1, 0, 0, 0, 1], [0, 0, 0], verts, tris, np.array(verts)[np.array(tris)]
+    low = [min(p[k] for p in points) for k in range(3)]
+    high = [max(p[k] for p in points) for k in range(3)]
+    span = [(high[k] - low[k]) * abs(scale[k]) for k in range(3)]
+    if min(span) < 1e-5:
+        raise ExportError("it is flat")
+    if kind == "box":
+        size = (span[0] / 2, span[2] / 2, span[1] / 2)
+    else:
+        radius = max(span[0], span[1], span[2] if kind == "sphere" else 0) / 2
+        height = {"sphere": 0.0, "capsule": max(span[2] - 2 * radius, 1e-4)}.get(kind, span[2])
+        size = (height, radius)
+    middle = to_body @ Vector([(low[k] + high[k]) / 2 for k in range(3)])
+    m = importer.SWAP @ (Matrix.Translation(middle) @ turn.to_matrix().to_4x4()) @ importer.SWAP
+    rotation = [m[i][j] for j in range(3) for i in range(3)]
+    corners = np.array([(p.x, p.z, p.y) for p in (to_body @ q for q in points)])
+    faces = np.array(faces)[:, [0, 2, 1]]
+    return size, rotation, [m[k][3] for k in range(3)], None, None, corners[faces]
+
+
+def _export_collision(data, root, objects, depsgraph, notes, to_element):
+    """(the Coll chunk's new payload or None, summary) for the collision edits in Blender: shapes edited, moved, deleted or
+    added, bodies moved. `to_element`(object, number of a part): from the object's space to the part's."""
     path = chunks.find_path(chunks.parse(data), "Coll")
     if not path:
         return None, ""
@@ -611,13 +938,20 @@ def _export_collision(data, root, objects, depsgraph, notes):
     c = path[-1]
     start, end = c.payload_offset, c.offset + c.size
     stream = collision.read(data, start, end)
+    elements = blurmodel.read_elements(data, chunks.parse(data))
+    version = struct.unpack_from("<I", data, start + 4)[0]
+    car = any(e.lower().startswith("veh_") for e in str(root.get("blur_effects", "")).split(";"))
     shapes = {}
     for i, o in enumerate(stream):
         shapes[str(i)] = (o, None)
         for j, child in enumerate(o.get("shapes", [])):
             shapes[f"{i}.{j}"] = (child, o)
     present = {str(o["blur_shape"]): o for o in in_blender if "blur_shape" in o}
-    changes, edited, moved, gone = [], 0, 0, {}
+    changes, edited, moved, gone, fitted = [], 0, 0, {}, []
+
+    def put(at, fmt, *values):
+        changes.append((at, at + struct.calcsize(fmt), struct.pack(fmt, *values)))
+
     for sid in str(root["blur_shapes"]).split(";"):
         if sid not in shapes:
             continue
@@ -625,7 +959,7 @@ def _export_collision(data, root, objects, depsgraph, notes):
         obj = present.get(sid)
         kind = collision.TYPE_NAMES.get(shape["type"], str(shape["type"]))
         if obj is None:
-            if body is not None and body["type"] == 7:
+            if body is not None and body["type"] == 7 and (version >= 7 or len(body["shapes"]) > 1):
                 gone.setdefault(id(body), [body, []])[1].append(shape)
             else:
                 notes.append(f"collision object {sid} ({kind}): deleting a whole collision object "
@@ -633,7 +967,10 @@ def _export_collision(data, root, objects, depsgraph, notes):
             continue
         local = obj.matrix_parent_inverse @ obj.matrix_basis
         orig = _matrix(obj["blur_matrix"]) if "blur_matrix" in obj else local
-        if shape["type"] == 3 and obj.type == "MESH":
+        if obj.get("blur_copy"):
+            if not _close(local, orig):
+                notes.append(f"{obj.name}: a placed copy of a shared collision shape, edits not written")
+        elif shape["type"] == 3 and obj.type == "MESH":
             ev = obj.evaluated_get(depsgraph)
             me = ev.to_mesh()
             try:
@@ -644,14 +981,36 @@ def _export_collision(data, root, objects, depsgraph, notes):
             pts = [(x, z, y) for x, y, z in pts]                   # Blender z-up -> Blur y-up
             if _close(pts, shape["vertices"]):
                 continue
-            if obj.get("blur_copy"):
-                notes.append(f"{obj.name}: a placed copy of a shared collision shape, edits not written")
-                continue
             verts, tris = _hull(pts)
             if verts is None:
                 notes.append(f"{obj.name}: a convex hull needs at least 4 points that aren't flat, kept")
                 continue
+            if obj.get("blur_fitted") and body is not None:
+                # another part altogether, which can come off: it has to turn about its own middle
+                middle, turning = collision.weight(np.array(verts)[np.array(tris)])
+                verts, turned = [tuple(np.array(v) - middle) for v in verts], np.reshape(shape["rotation"], (3, 3))
+                fitted.append((shape, body, middle @ turned + shape["position"], turned.T @ turning @ turned))
             changes.append((shape["_hull"], shape["_hull_end"], collision.hull_bytes(verts, tris)))
+            put(shape["_at"] + collision.AT_MARGIN, "<2f", *collision.margins("hull", None, verts))
+            edited += 1
+        elif kind in ("box", "sphere", "capsule", "cylinder", "cone") and obj.type == "MESH" and version >= 7:
+            same = _shape_points(shape)
+            if _close(local, orig) and same is not None and _close([tuple(v.co) for v in obj.data.vertices], same, 1e-4) \
+                    and not obj.modifiers:
+                continue
+            try:
+                size, rotation, position, _v, _t, _s = _measured(obj, depsgraph, kind, local)
+            except ExportError as e:
+                notes.append(f"{obj.name}: {e}, kept as it was")
+                continue
+            fields = collision.shape_fields(kind, size)
+            at = shape["_place"] - (4 if body is not None else 0) - len(fields)
+            changes.append((at, at + len(fields), fields))
+            put(shape["_at"] + collision.AT_MARGIN, "<2f", *collision.margins(kind, size))
+            if body is not None:
+                put(shape["_place"], "<12f", *rotation, *position)
+            else:
+                put(shape["_place"], "<12f", *[position[k] - shape["centre"][k] for k in range(3)], *rotation)
             edited += 1
         elif body is None and not _close(local, orig):
             # a top-level object moved: its placement (its space starts at position + centre)
@@ -662,29 +1021,146 @@ def _export_collision(data, root, objects, depsgraph, notes):
             r = rot.to_matrix()
             rotation = [r[i][j] for j in range(3) for i in range(3)]   # rotation[3j + i] = m[i][j]
             position = [loc[k] - shape["centre"][k] for k in range(3)]
-            p = shape["_place"]
-            changes.append((p, p + 48, struct.pack("<12f", *position, *rotation)))
+            put(shape["_place"], "<12f", *position, *rotation)
             moved += 1
-        elif obj.type == "MESH" and shape["type"] != 3:
-            if not _close(local, orig) or len(obj.data.vertices) != len(shape.get("vertices") or []):
+        elif obj.type == "MESH":
+            if not _close(local, orig) or len(obj.data.vertices) != len(_shape_points(shape) or []):
                 notes.append(f"{obj.name}: editing {kind} collision shapes isn't supported yet, kept")
         elif not _close(local, orig):
             notes.append(f"{obj.name}: moving {kind} collision shapes isn't supported yet, kept")
-    removed = 0
-    for body, lost in gone.values():
-        left = len(body["shapes"]) - len(lost)
-        if left < 1:
-            notes.append("collision: a body keeps at least one shape (deleting all of them isn't supported)")
+
+    for shape, body, middle, turning in fitted:
+        put(body["_at"] + collision.AT_CENTRE, "<3f",
+            *(np.array(body["centre"]) + middle @ np.reshape(body["rotation"], (3, 3))))
+        put(body["_end"] - 36, "<9f", *np.ravel(turning))
+        put(shape["_place"] + 36, "<3f", 0, 0, 0)
+        for other in body["shapes"]:
+            if other is not shape and other not in gone.get(id(body), (None, []))[1]:
+                put(other["_place"] + 36, "<3f", *(np.array(other["position"]) - middle))
+
+    # shapes added in Blender: each goes into the body that it hangs under
+    news = {}
+    for obj in in_blender:
+        if "blur_shape" in obj or obj.type != "MESH" or obj["blur_collision"] not in collision.KINDS:
             continue
+        above = obj.parent
+        while above is not None and not (above.get("blur_collision") == "body" and "blur_shape" in above or is_part(above)):
+            above = above.parent
+        body = None
+        if above is not None and is_part(above):
+            tag = elements[number_of(above)].tag if 0 <= number_of(above) < len(elements) else None
+            body = next((b for b in stream if b["handle"] == tag and b["type"] == 7), None)
+        elif above is not None:
+            body = shapes.get(str(above["blur_shape"]), (None, None))[0]
+        if body is None or version < 7:
+            notes.append(f"{obj.name}: a collision shape has to hang under the body of a part "
+                         "(Add Collision Shape puts it there), left out" if version >= 7 else
+                         f"{obj.name}: the collision data of this model is of an old kind, nothing can be added to it")
+            continue
+        try:
+            kind = obj["blur_collision"]
+            if is_part(above):          # a body's space begins at the middle of its weight
+                x, y, z = body["centre"]
+                to_body = Matrix.Translation((-x, -z, -y)) @ to_element(obj, number_of(above))
+            else:
+                to_body = _world(above).inverted_safe() @ _world(obj)
+            for _shape, other, middle, _turning in fitted:
+                if other is body:
+                    to_body = Matrix.Translation((-middle[0], -middle[2], -middle[1])) @ to_body
+            made = _measured(obj, depsgraph, kind, to_body)
+        except ExportError as e:
+            notes.append(f"{obj.name}: {e}, left out")
+            continue
+        surface = next((m.get("blur_surface") for m in obj.data.materials if m is not None and m.get("blur_surface")), "")
+        news.setdefault(id(body), [body, []])[1].append(
+            (kind, made, collision.SURFACES.index(surface) if surface in collision.SURFACES else 0))
+
+    added = removed = 0
+    handles = [s["handle"] for o in stream for s in o.get("shapes", []) if s["handle"] >> 28 == 0xE]
+    handle = max(handles, default=collision.FIRST_HANDLE - 1)
+    for body in {i: b for i, (b, _x) in {**gone, **news}.items()}.values():
+        lost = gone.get(id(body), (None, []))[1]
+        more = news.get(id(body), (None, []))[1]
+        left = [s for s in body["shapes"] if s not in lost]
+        solid = [s for s in left if s["type"] != 0 or s.get("vertices")]
         for shape in lost:
             changes.append((shape["_at"], shape["_end"], b""))
-        changes.append((body["_count"], body["_count"] + 4, struct.pack("<I", left)))
         removed += len(lost)
+        first = body["_count"] + (8 if version >= 6 else 4)
+        put(body["_count"], "<I", max(len(left) + len(more), 1))
+        if version < 7:
+            continue
+        if not left and not more:
+            changes.append((first, first, collision.EMPTY_SHAPE))
+        if not more:
+            if not solid:
+                put(body["_at"] + collision.AT_FLAGS, "<I", 0)
+                put(body["_count"] + 4, "<I", 0xFFFFFFFF)
+            elif lost:
+                put(body["_count"] + 4, "<I", solid[-1]["handle"])
+            continue
+        flags = collision.SOLID_CAR if car else collision.SOLID
+        sizes = [collision.volume(kind, made[0], made[3], made[4]) for kind, made, _s in more]
+        middle = np.zeros(3)
+        if not solid:
+            # nothing was solid of it: its weight goes into the middle of what is new
+            middle, turning = collision.weight(np.concatenate([made[5] for _k, made, _s in more]))
+            put(body["_at"] + collision.AT_CENTRE, "<3f",
+                *(np.array(body["centre"]) + middle @ np.reshape(body["rotation"], (3, 3))))
+            put(body["_end"] - 36, "<9f", *np.ravel(turning))
+            for s in left:
+                put(s["_place"] + 36, "<3f", *(np.array(s["position"]) - middle))
+            total = sum(sizes)
+        else:
+            total = sum(sizes) + sum(_volume_of(s) for s in solid)
+            for s in solid:
+                for at in (s["_at"] + collision.AT_SHARE, s["_place"] - 4):
+                    put(at, "<f", _volume_of(s) / total)
+        block = b""
+        for (kind, (size, rotation, position, verts, tris, _s), surface), one in zip(more, sizes):
+            handle += 1
+            if verts is not None:
+                verts = [tuple(np.array(v) - middle) for v in verts]
+            else:
+                position = np.array(position) - middle
+            block += collision.shape_in_body(kind, size, handle, surface, flags, one / total, rotation, position, verts, tris)
+            added += 1
+        changes.append((first, first, block))
+        put(body["_at"] + collision.AT_FLAGS, "<I", body["flags"] or flags)
+        put(body["_count"] + 4, "<I", handle)
     if not changes:
         return None, ""
-    bits = [f"{edited} hull(s) changed" if edited else "", f"{moved} object(s) moved" if moved else "",
-            f"{removed} shape(s) removed" if removed else ""]
+    bits = [f"{edited} shape(s) changed" if edited else "", f"{moved} object(s) moved" if moved else "",
+            f"{removed} shape(s) removed" if removed else "", f"{added} shape(s) added" if added else ""]
     return collision.write(data, start, end, changes), ", ".join(b for b in bits if b)
+
+
+def _changed_bodies(data, payload):
+    """The numbers of the parts whose bodies differ between the file and a new Coll payload."""
+    c = chunks.find_path(chunks.parse(data), "Coll")[-1]
+    marked = {e.tag: n for n, e in enumerate(blurmodel.read_elements(data, chunks.parse(data)))}
+    old = collision.read(data, c.payload_offset, c.offset + c.size)
+    new = collision.read(payload, 0, len(payload))
+    return {marked[b["handle"]] for a, b in zip(old, new) if b["handle"] in marked
+            and data[a["_at"]:a["_end"]] != payload[b["_at"]:b["_end"]]}
+
+
+def _shape_points(shape):
+    """The corners that the importer made for a shape of the file."""
+    mesh = importer._shape_mesh(shape, "blur compare")
+    if mesh is None:
+        return None
+    points = [tuple(v.co) for v in mesh.vertices]
+    bpy.data.meshes.remove(mesh)
+    return points
+
+
+def _volume_of(shape):
+    kind = collision.TYPE_NAMES[shape["type"]]
+    if kind not in collision.KINDS:
+        return 0.0
+    size = shape.get("half") or (shape.get("height", 0.0), shape.get("radius", 0.0))
+    return collision.volume(kind, size, shape.get("vertices"), shape.get("triangles"))
 
 
 # ---- materials -------------------------------------------------------------------------------------
@@ -739,10 +1215,11 @@ def _picture(img):
     return code, pw, ph, mips, data
 
 
-def _apply_materials(sd, by_key, slot_material, model_path, notes, new_textures):
+def _apply_materials(sd, by_key, slot_material, model_path, notes, new_textures, new=False):
     """Writes the Blender materials' numbers and textures into the parts' material values
-    (`new_textures`: image name -> keyed texture number, shared between calls). Returns the
-    number of value sets changed."""
+    (`new_textures`: image name -> keyed texture number, shared between calls). `new`: the parts
+    were made like others, whose pictures they mustn't keep, and can have an effect that stands in
+    for the material's. Returns the number of value sets changed."""
     written = {}           # (render list, value set) -> material name
     changed = 0
     # parts sharing one value set: the material most of them have keeps it, the others get a copy
@@ -771,7 +1248,7 @@ def _apply_materials(sd, by_key, slot_material, model_path, notes, new_textures)
         if not effect or node is None:
             notes.append(f"{where}: {mat.name} isn't a Blur material, the part keeps its own")
             continue
-        if effect.lower() != mt["effect"].lower():
+        if effect.lower() != mt["effect"].lower() and not new:
             notes.append(f"{where}: {mat.name} uses {effect} but the part is drawn with {mt['effect']}; "
                          "changing a part's effect isn't supported yet, it keeps its own")
             continue
@@ -792,20 +1269,20 @@ def _apply_materials(sd, by_key, slot_material, model_path, notes, new_textures)
         for el in mt["elements"]:
             sockets = materials.number_sockets(el["name"], el["count"])
             for c in range(el["count"]):
-                old = new = values[i]
+                old = value = values[i]
                 if el["type"] == 6 and sockets[c] in node.inputs:
-                    new = struct.pack("<f", float(node.inputs[sockets[c]].default_value))
-                    if struct.unpack("<f", new)[0] == struct.unpack("<f", old)[0]:
-                        new = old
+                    value = struct.pack("<f", float(node.inputs[sockets[c]].default_value))
+                    if struct.unpack("<f", value)[0] == struct.unpack("<f", old)[0]:
+                        value = old
                 elif el["type"] in _INT and sockets[c] in node.inputs:
                     try:
-                        new = struct.pack(_INT[el["type"]], int(node.inputs[sockets[c]].default_value))
+                        value = struct.pack(_INT[el["type"]], int(node.inputs[sockets[c]].default_value))
                     except struct.error:
                         notes.append(f"{where}: {sockets[c]} is out of range, kept")
                 elif el["type"] == 7 and c == 0:
-                    new = _texture_value(sd, part, mat, el["name"], old, model_path, new_textures, where, notes)
-                if new != old:
-                    values[i] = new
+                    value = _texture_value(sd, part, mat, el["name"], old, model_path, new_textures, where, notes, new)
+                if value != old:
+                    values[i] = value
                     dirty = True
                 i += 1
         if dirty:
@@ -814,15 +1291,55 @@ def _apply_materials(sd, by_key, slot_material, model_path, notes, new_textures)
     return changed
 
 
-def _texture_value(sd, part, mat, input_name, old, model_path, new_textures, where, notes):
+# what the game itself puts where a new part has no picture ("DefaultColour" in its files)
+_PLAIN = {"grey": (204, 204, 204, 255), "white": (255, 255, 255, 255), "black": (0, 0, 0, 255), "nrm": (128, 128, 255, 255),
+          "still": (128, 128, 128, 255)}
+_EMPTY = {"g_talbedo": "grey", "g_meshtexture": "grey", "g_tcolour": "grey", "g_ttexture": "grey", "g_sofftexture": "grey",
+          "g_tnormal": "nrm", "g_bumptexture": "nrm", "g_tblendnormal": "nrm", "g_denttexture": "nrm",
+          "g_scratchtexture": "white", "g_tlightmap": "white", "g_tmaterial": "black", "g_tneon": "black",
+          "g_2l_ttexture": "black", "g_tuvdistorttexture": "still", "g_2l_tuvdistorttexture": "still"}
+
+
+def _plain_picture(sd, colour, new_textures):
+    """The number of a picture of one colour, for a slot of a new part that has none."""
+    name = f"plain_{colour}"
+    if name not in new_textures:
+        there = next((t for t in textures.stored(sd.scene) if t.name == name and t.source.startswith("k:")), None)
+        if there is not None:
+            new_textures[name] = int(there.source[2:])
+        else:
+            rgba = np.full((8, 8, 4), _PLAIN[colour], np.uint8)
+            code, mips, pixels = textures.compress(rgba, False)
+            new_textures[name] = textures.add_keyed(sd.scene, name, code, 8, 8, mips, pixels, colour in ("grey", "white"))
+    return new_textures[name]
+
+
+def _texture_value(sd, part, mat, input_name, old, model_path, new_textures, where, notes, new=False):
     """The TEXTURE_INDEX bytes for the image in one of a material's texture slots."""
-    tex = mat.node_tree.nodes.get(input_name)
-    img = tex.image if tex is not None and tex.type == "TEX_IMAGE" else None
-    if img is None:
+    def image_in(slot):
+        tex = mat.node_tree.nodes.get(slot)
+        return tex.image if tex is not None and tex.type == "TEX_IMAGE" else None
+
+    img, plain = image_in(input_name), None
+    has_dents = input_name in parts.DENTS and old != bytes(4)       # those of the car's other parts
+    if img is None and new and not has_dents:
+        slots = materials.texture_inputs(materials.material_effect(mat))
+        if input_name in materials.LIKE_THE_COLOUR:
+            img = next((image_in(n) for n in slots if materials.texture_role(n) == "color" and image_in(n) is not None), None)
+        if img is None:
+            plain = _EMPTY.get(input_name.lower(), "grey")
+            if plain == "grey" and input_name not in slots:
+                plain = "white"         # its effect stands in for one that has only a colour
+            elif plain == "grey" or materials.texture_role(input_name) == "normal":
+                notes.append(f"{where}: {mat.name} has no picture in {input_name}, so it is "
+                             + ("flat there" if plain == "nrm" else "plain grey"))
+    if img is None and plain is None:
         return old
     items = part.rl["textures"]["items"]
     current = struct.unpack("<I", old)[0]
-    if img.get("blur_source") and img.get("blur_model_path", model_path) == model_path:
+    if plain is not None:
+        entry = [0xFFFFFFFF, _plain_picture(sd, plain, new_textures)]
+    elif img.get("blur_source") and img.get("blur_model_path", model_path) == model_path:
         entry = _texture_entry(str(img["blur_source"]))
     else:
         if img.name not in new_textures:

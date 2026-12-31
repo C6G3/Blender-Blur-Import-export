@@ -13,9 +13,12 @@ letter removes the same inputs and vertex data in every family). Descriptions of
 
 - [How an effect name is built](#how-an-effect-name-is-built)
 - [Inputs](#inputs)
+- [Which effect goes where](#which-effect-goes-where)
 - [How lights work](#how-lights-work)
+- [How flares work](#how-flares-work)
 - [How dials and screens work](#how-dials-and-screens-work)
 - [How damage works](#how-damage-works)
+- [Vertex colors are daylight](#vertex-colors-are-daylight)
 - [Vehicle effects](#vehicle-effects)
 - [World and prop effects](#world-and-prop-effects)
 - [Character effects](#character-effects)
@@ -64,7 +67,7 @@ many slots):
 |---|---|
 | `g_MeshTexture` | Car part colour texture (badges, interior, grilles, lights, tyres…); its alpha is the transparency on Alpha / Glass parts |
 | `g_BumpTexture` | Car normal map (`*_nrm`, `bump`) |
-| `g_DentTexture` | Damage normal map faded in as the part is hit: `paintdent` on paint, `smashedglass_nrm` (cracks) on glass |
+| `g_DentTexture` | Damage normal map faded in as the part is hit: `paintdent` on paint, `smashedglass_nrm` (cracks) on glass. All cars share these two; the add-on puts them into empty slots if they are in the scene |
 | `g_ScratchTexture` | Scratch mask: where damage scrapes the paint off to the undercoat / scuff colour; `smashedglass` (the shattered pattern) on glass. `DefaultColour` = no scratches |
 | `g_DamageTexture` | Neon: the texture shown once the part is damaged |
 | `g_sOffTexture`, `g_sOnTexture` | Lights: the lamp unlit and lit — usually one texture holding both, see [How lights work](#how-lights-work) |
@@ -83,7 +86,7 @@ many slots):
 
 | Input | Meaning |
 |---|---|
-| `g_vMtlParameters` | Car material: 0 reflectivity facing you, 1 reflectivity at grazing angles (the "fresnel" edge), 2 bump strength, 3 dent strength, 4 base colour amount (lights 1); 5–7 unused. Names from the compiled shaders' parameter table |
+| `g_vMtlParameters` | Car material: 0 reflectivity facing you, 1 reflectivity at grazing angles (the "fresnel" edge), 2 bump strength, 3 dent strength. 4, 5 and 6 are the colour (red, green, blue) of a part without a colour texture, 0 to 1; on lights 4 is 1. 7 is unused. Names from the compiled shaders' parameter table |
 | `g_MattParams` | Matt / alloy: 0 specular, 3 shininess |
 | `g_fReflectorIntensity`, `g_fEmissiveIntensity` | High-visibility reflectors: how bright they catch headlights, and their own glow |
 | `g_fNeonRange`, `g_fNeonNearIntensity`, `g_fNeonFarIntensity`, `g_fTint` | High-vis barriers' glow and its fade with distance |
@@ -104,6 +107,21 @@ bones (`g_mPalette`) and animation (`g_fAnimatedNeonX`).
 **Passes.** Most car effects draw in three passes: the main one (the inputs above), an
 empty one, and a lighting pass with the data inputs. Blender shows the main pass; the
 exporter keeps the others as they are.
+
+## Which effect goes where
+
+Effects of one kind can take each other's place; the add-on adds one that the model lacks (`presets/recipes.json`, from all
+1,744 models: each effect is stored in exactly one way).
+
+| Kind | Effects | Why no other |
+|---|---|---|
+| cars and rims | all `veh_…` | they read the light around the car and its damage, which only cars have |
+| props, scenery, power-ups | `default_…` without `skin`, `HighVis…`, `MeshEffect…`, `AnimatedNeon…`, `Scroll…`, `Water…`, `Puddle…`, `Ocean…` | one mesh, one pass |
+| light flares | `LightFlare`, `SoftLightFlare`, `FlashingLightFlare`, `CarLightFlare` | all four corners lie on one spot, the shader spreads them |
+| people | `default_skin_NB_NL_NM_NV`, `ScrollFade_skin_NL` | their corners follow bones |
+
+What the game itself puts into a slot that has no picture (`DefaultColour`): white for `g_tAlbedo`, `g_tLightmap` and
+`g_ScratchTexture`, black (nothing) for `g_tMaterial`, `g_tNeon` and `g_2L_tTexture`, a flat normal map for `g_tNormal`.
 
 ## How lights work
 
@@ -130,13 +148,75 @@ Read from the compiled `veh_Light_c_h` shader and the game's lamp parts.
   `g_vDamageSettings`.
 - A lit lamp ignores the scene's lighting (it shows at full brightness); an unlit one is
   shaded like any other part.
-- **Which lamp lights up is decided by its element's name**: `e_HeadLight_…`,
-  `e_RearAndBrakeLight_…`, `e_BrakeLight_…`, `e_ReverseLight_…`, `e_SignalLight_…`,
-  `e_FogLight_…`. Blur.exe holds these names and states such as `BrakeLightsOn`,
-  `ReverseLightsOn` and `LeftIndicatorOn` (how it maps one to the other isn't traced yet).
-  Keep the names when you edit; a new lamp needs one of them and the `veh_Light` effect.
+- **Which lamp lights up is decided by its element's name.** Keep the names when you edit; a new
+  lamp needs one of them and the `veh_Light` effect. The game switches all lamps with the same
+  word at the same time (read from Blur.exe):
+
+  | Name | It is on |
+  |---|---|
+  | `e_HeadLight_…` | with the low beam |
+  | `e_FogLight_…` | with the high beam |
+  | `e_RearLight_…` | with the tail lights |
+  | `e_BrakeLight_…` | when the driver brakes |
+  | `e_RearAndBrakeLight_…` | with the tail lights, and two times as bright when the driver brakes |
+  | `e_ReverseLight_…` | in the reverse gear |
+  | `e_RunningLight_…`, `e_SignalLight_…` | never: the game does not switch these |
+
+  The plugin [BlurAddOns](https://github.com/C6G3/BlurAddOns) lets `e_SignalLight_…` blink as indicators. It also finds lamps with a number, for example `e_HeadLight_Left_1`:
+  [Indicators, lights, horn and siren](https://github.com/C6G3/BlurAddOns/blob/main/docs/LIGHTS-AND-SIREN.md).
+
 - In Blender, move a lamp's `UV On / Dents` together with its `UVMap`, or the glow lands in
   the wrong place.
+
+## How flares work
+
+A **flare** is the glow that you see around a lamp that is on. The lamp and its flare are two different things:
+
+| | The lamp | The flare |
+|---|---|---|
+| What it is | a part of the model | data about the car |
+| Where it is | in the `.model` file | in the data tables (`.bin`) |
+| What you change | the mesh, the UV maps and the texture, in Blender | numbers, in [26Viewer](https://github.com/C6G3/26Viewer) |
+
+Blender does not show flares, and the export does not write them. The name of the part connects the two.
+
+**Each car has a table with one flare for each type of lamp** (`VEH_LightFlares`). These are the flares in the 81 cars of
+the game:
+
+| Line in the table | Lamp | Flare in the game's cars |
+|---|---|---|
+| `headLight` | `e_HeadLight_…` in a race | `Headlight_New` (75 cars), `Headlight_BehindGlass` (6) |
+| `showRoomHeadLight` | `e_HeadLight_…` in the showroom | `Headlight` |
+| `rearLight` | tail lights | `Rearlight_Base` |
+| `brakeLight` | brake lights | `Rearlight_Braking_03` |
+| `centreBrakeLight` | the brake light in the center | `Rearlight_Braking_03` (72), `Rearlight_Braking` (1), none (8) |
+| `fogLight`, `reverseLight`, `plateLight`, `dashBoardLight` | the other lamps | none |
+
+**A flare has layers** (`Light_Object`, the list `instances`). The game draws them on top of each other: a soft glow, a long
+thin line, small spots. A headlight has seven layers, a tail light has two. Each layer has these fields:
+
+| Field | What it does |
+|---|---|
+| `effect` | the look of the layer: its texture, and how it becomes weaker with the angle and the distance |
+| `size` | the width and the height |
+| `intensity` | the brightness |
+| `textureId` | the number of the picture, when the texture has more than one (`flares_red_01` has three, from 0 to 2) |
+
+**To change the flares of an add-on car:**
+
+1. Open the add-on in 26Viewer.
+2. Turn on *Edit Mode* (**Ctrl + M**).
+3. Open the table `<name of the car> flares.bin`.
+4. Change `size` and `intensity` of a layer. Then save.
+5. Start the game, and look at the car from the front and from the rear.
+
+Good to know:
+
+- **More lamps mean more flares.** Four lamps near each other with the flare `Headlight_New` make a much brighter glow than
+  one. Make `size` and `intensity` smaller for such a car.
+- A flare can have a different color than its lamp. Look at both when you change the color of a lamp.
+- **The `LightFlare` effects in this list are something else.** They are materials for props, such as the lamps of an
+  emergency vehicle. You can use them in Blender: [Every effect](#every-effect).
 
 ## How dials and screens work
 
@@ -183,6 +263,21 @@ car as it draws it, in the vertex shader; the model holds what each vertex needs
 
 The Blender add-on keeps each vertex's control points and crumple offsets from the original
 model; they can't be edited in Blender yet.
+
+## Vertex colors are daylight
+
+On a car, the vertex color is not a color. It tells the game how much daylight comes to this point of the car, and from which side. The game does not calculate
+this. We measured these values on the cars of the game:
+
+| Channel | Meaning | Value |
+|---|---|---|
+| red | the direction of the light, to the rear or to the front | 0.5 is neutral. A larger value is more to the front. |
+| green | the direction of the light, up or down | 0.5 is neutral. A smaller value is more from above. |
+| blue | how much of the sky the point sees | 0 is fully dark, and 0.42 is a surface in the open |
+| alpha | the direction of the light, left or right | 0.5 is neutral. A larger value is more from the left. |
+
+Click *Bake Light* in the **Blur** tab to calculate them: [Bake Light](docs/MY-CAR.md#bake-light). Do not keep the vertex colors of a different game. They have a
+different meaning, and the car then has incorrect light.
 
 ## Vehicle effects
 

@@ -311,6 +311,34 @@ def build_mesh(sd, name, items, mats):
     return mesh, [p.key for p in keys]
 
 
+def put_weights(sd, obj, items):
+    """What the bones of a person do to each corner, as vertex groups called like the bones."""
+    drawn = [(p, lod) for p, lod in items if len(sd.triangles(p, lod))]
+    if not any(parts.bones(p) for p, _lod in drawn):
+        return
+    mesh = obj.data
+    part_of = np.zeros(len(mesh.vertices), np.int32)
+    slot, corner = np.empty(len(mesh.polygons), np.int32), np.empty(len(mesh.loops), np.int32)
+    mesh.polygons.foreach_get("material_index", slot)
+    mesh.loops.foreach_get("vertex_index", corner)
+    part_of[corner] = np.repeat(slot, 3)
+    ids = np.empty(len(mesh.vertices), np.int32)
+    mesh.attributes[VERTEX_ID].data.foreach_get("value", ids)
+    for i, (p, _lod) in enumerate(drawn):
+        names, els = parts.bones(p), sd.layout(p)
+        numbers, weights = parts.find(els, parts.TEXCOORD, 3), parts.find(els, parts.TEXCOORD, 4)
+        if not names or numbers is None or weights is None or numbers.type != parts.UBYTE4:
+            continue
+        mine = np.flatnonzero(part_of == i)
+        rows = sd.rows(p.vb)[p.base + ids[mine]]
+        for k in range(4):
+            number, weight = rows[:, numbers.offset + k], rows[:, weights.offset + k]
+            for pair in np.unique(np.stack([number, weight], 1)[weight > 0], axis=0).tolist():
+                if pair[0] < len(names):
+                    group = obj.vertex_groups.get(names[pair[0]]) or obj.vertex_groups.new(name=names[pair[0]])
+                    group.add(mine[(number == pair[0]) & (weight == pair[1])].tolist(), pair[1] / 255, "ADD")
+
+
 # ---- collision -----------------------------------------------------------------------------
 
 def _placement(rotation, position):
@@ -399,16 +427,16 @@ def import_collision(data, elements, model_name, parent_coll, root):
     by_tag = {e.tag: e.name for e in elements if e.tag not in (0, 0xFFFFFFFF)}
     templates = {}
 
-    def label(shape):
-        el = by_tag.get(shape["handle"])
+    def label(shape, body=None):
+        el = by_tag.get((body or shape)["handle"])
         kind = collision.TYPE_NAMES.get(shape["type"], f"type {shape['type']}")
         return f"COL {el} {kind}" if el else f"COL {kind}"
 
     shape_ids = []
 
-    def add(shape, matrix, parent, shape_id, copy=False):
-        mesh = _shape_mesh(shape, label(shape))
-        obj = bpy.data.objects.new(label(shape), mesh)
+    def add(shape, matrix, parent, shape_id, copy=False, body=None):
+        mesh = _shape_mesh(shape, label(shape, body))
+        obj = bpy.data.objects.new(label(shape, body), mesh)
         obj["blur_collision"] = collision.TYPE_NAMES.get(shape["type"], str(shape["type"]))
         obj["blur_handle"] = f"{shape['handle']:#010x}"
         # which shape of the stream this is ("3": object 3, "3.1": its body's shape 1) and where
@@ -446,7 +474,7 @@ def import_collision(data, elements, model_name, parent_coll, root):
         if o["type"] == 7:
             body = add(o, m, root, str(i), copy)
             for j, child in enumerate(o["shapes"]):
-                add(child, _placement(child["rotation"], child["position"]), body, f"{i}.{j}", copy)
+                add(child, _placement(child["rotation"], child["position"]), body, f"{i}.{j}", copy, o)
         else:
             add(o, m, root, str(i), copy)
     root["blur_shapes"] = ";".join(shape_ids)   # what was imported: a shape missing now was deleted
@@ -477,6 +505,7 @@ def import_model(context, path, all_lods=False, shadows=True, collisions=True):
     root = bpy.data.objects.new(model_name, None)
     root.empty_display_type = "ARROWS"
     root["blur_model"] = path
+    root["blur_effects"] = ";".join(parts.effects_in(sd.scene))
     coll.objects.link(root)
 
     # Element empties, in hierarchy order (parents first in the table)
@@ -504,7 +533,8 @@ def import_model(context, path, all_lods=False, shadows=True, collisions=True):
         obj["blur_matrix"] = [x for row in world for x in row]
 
     stored = textures.stored(sd.scene)
-    images = load_textures(stored, path, os.path.join(tempfile.gettempdir(), "blur_model_tools"))
+    with tempfile.TemporaryDirectory(prefix="blur_model_tools_", ignore_cleanup_errors=True) as folder:
+        images = load_textures(stored, path, folder)
     model.textures = stored
     mats = part_materials(sd, images, model_name)
 
@@ -551,6 +581,8 @@ def import_model(context, path, all_lods=False, shadows=True, collisions=True):
         obj.matrix_parent_inverse.identity()
         if shadow:
             obj.display_type = "WIRE"
+        else:
+            put_weights(sd, obj, items)
         made += 1
     # every (detail level, part) made into a mesh: one no longer in Blender was deleted there
     root["blur_imported"] = ";".join(imported)

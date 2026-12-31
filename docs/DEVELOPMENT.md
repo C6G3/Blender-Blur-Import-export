@@ -9,9 +9,14 @@ Plain Python and numpy, and Blender's own API. Nothing to compile.
 
 | Path | What |
 | --- | --- |
-| `blur/` | The files of the game, without Blender: chunks (`chunks.py`), the scene (`scene.py`), its parts, buffers and new parts (`parts.py`), textures and DXT compression (`textures.py`), collision (`collision.py`), animations (`cycle.py`), DDS (`dds.py`), the list of parts and an older reader (`model.py`) |
+| `blur/` | The files of the game, without Blender: chunks (`chunks.py`), the scene (`scene.py`), its parts, buffers and new parts (`parts.py`), textures and DXT compression (`textures.py`), collision (`collision.py`), adding and changing parts (`tree.py`), what their names mean (`names.py`), animations (`cycle.py`), DDS (`dds.py`), the list of parts and an older reader (`model.py`) |
 | `importer.py`, `exporter.py`, `animation.py`, `materials.py`, `__init__.py` | The Blender side |
+| `editing.py` | The Blur tab: its buttons, and Check Model |
+| `donor.py`, `shapes.py` | A car of your own on a donor: its buttons and their part of the check; the convex shapes and the shadow |
+| `light.py` | *Bake Light*: how much daylight comes to each corner, and from which side |
+| `wheels.py` | *Make Wheels*: divides the rims, builds the rim file, calculates the numbers |
 | `presets/effects.json` | Every effect's passes, inputs, usual values and textures, and where it is used |
+| `presets/recipes.json` | How the game stores each effect: vertex format, draw states, passes. What a model gets that lacks it |
 | `BLUR_MATERIALS.md` | Every effect explained: `python tools/make_materials_doc.py` |
 
 ## How it is tried
@@ -24,7 +29,10 @@ Plain Python and numpy, and Blender's own API. Nothing to compile.
 | `python tools/check_parts.py [game]` | takes every model's buffers apart and builds them again: the same is drawn (1,744 of 1,744) |
 | `python tools/check_cycles.py <folder>` | reads and writes every `.cycle` in a folder: the same movement (all 805 read). Without a folder, it tries one it has made up |
 | `python tools/check_all_models.py [game]` | the older reader |
+| `python tools/check_recipes.py [game]` | gives every model every effect that goes with it (55,181 times) and reads it back |
+| `python tools/check_tree.py [game]` | adds, renames, moves and re-hangs parts in every model: what is drawn and solid stays in its place (1,730; the other 14 say why not) |
 | `python tools/scan_effects.py [game]` | makes `effects.json` anew |
+| `python tools/scan_recipes.py [game]` | makes `recipes.json` anew |
 
 These run in a Blender without a window, `blender -b --factory-startup --python tools/<name> -- <arguments>`. What they need stands at the
 top of each.
@@ -36,6 +44,13 @@ top of each.
 | `blender_edit_test.py` | moves a part, edits in Edit Mode, changes materials and textures |
 | `blender_newparts_test.py` | a new object, a new slot, another effect |
 | `blender_changes_test.py` | deletes meshes and a level of detail, moves a mesh to another part, gives parts different materials, edits collision |
+| `blender_effects_test.py` | gives parts of any model every effect that goes with them |
+| `blender_parts_test.py` | the buttons of the Blur tab: a new part, a name, a pivot, collision, the check |
+| `blender_donor_test.py` | builds one car of the game on another one, exports it and measures the file; the donor's wheels on a different body; an imported car that lacks parts |
+| `blender_mycar_test.py` | a first car from a different program: light, shared textures, pictures that stay, lamps that the donor lacks |
+| `blender_wheels_test.py` | puts a rim of the game back on its car, divides it again, and compares it with the file and the numbers of the game |
+| `measure_light.py` | compares *Bake Light* with the light in the cars of the game |
+| `blender_bones_test.py` | the vertex groups of a person |
 | `blender_uv_test.py` | the UV maps of lights that are on |
 | `blender_animation_test.py` | an animation of the game onto a model and back, and a new one with a hinge |
 
@@ -49,5 +64,5 @@ top of each.
 6. ✅ New parts, and other effects for old ones.
 7. ✅ Everything that gets deleted or moved in Blender, and collision hulls.
 8. ✅ Animations of parts, in and out.
-9. Effects that a model doesn't use, new names in the list of parts, other collision shapes.
+9. ✅ Effects that a model doesn't have, new parts and names, pivots, all collision shapes but triangle meshes, the weights of people.
 10. Skeletons, and the animations of people.

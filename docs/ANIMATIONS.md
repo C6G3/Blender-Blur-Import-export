@@ -28,7 +28,7 @@ A door, step by step. Every other part goes the same way.
    whole car.
    - **Shift + right click** on the edge of the door where the hinge is: the 3D cursor goes there. (Its exact place can be typed into
      the sidebar, **N** ▸ *View ▸ 3D Cursor*.)
-   - Click the door, then *Object ▸ Add Hinge for Blur Part*. The hinge is selected now.
+   - Click the door. Press **N**, click the **Blur** tab, and click *Add Hinge at 3D Cursor*. The hinge is selected.
 4. **Shut:** go to frame 1 and press **I**, with the mouse over the 3D view. That is the first keyframe.
 5. **Open:** go to frame 30, say. Turn the hinge with **R** **Z**, and press **I** again.
 6. Set *End* in the timeline to the last frame, and look at it with **Space**.

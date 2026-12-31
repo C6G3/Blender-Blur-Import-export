@@ -28,7 +28,7 @@ mapped to -1..1 (normals) or 0..1 (colour, usage 9). Usage: 0 position,
 cars, or bone slots/weights on characters), 9 colour (stored B, G, R, A).
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -74,6 +74,10 @@ class Part:
     primitive: int = STRIP   # how its indices are drawn (record w[2])
     first: int = 0           # the first element of the group its render list draws
     others: int = 0x10000    # how many elements that group has
+    blank: dict = None       # with_effect(): the material values that a part made like this one starts with
+    vertices: object = None  # with_effect(): the rows of the part it is like, in this one's vertex format
+    bucket: int = None       # with_effect(): where a part made like this one is drawn
+    group: str = ""          # with_effect(): what its effect is for ("car", "mesh"...)
 
     def reaches(self, element):
         """Whether a part of its render list can belong to this element: they have to be in one group."""
@@ -479,6 +483,327 @@ def _values_table(rl):
     return rl["values"] if "values" in rl else rl["materials"]["values"]
 
 
+def effect(part):
+    """The effect that a part is drawn with, "" when it has none."""
+    table = _values_table(part.rl)
+    if part.blank is None and part.values >= len(table["sets"]):
+        return ""
+    values = part.blank if part.blank is not None else table["sets"][part.values]
+    return part.rl["materials"]["types"][values["type"]]["effect"]
+
+
+NOT_AT_ALL = (0x7F, 0x7F, 0x7F, 0)      # how far a corner gives way in a crash
+VALUE_SIZE = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 4, 8: 4, 9: 4, 10: 4}
+DENTS = ("g_DentTexture", "g_ScratchTexture")       # every part of a car has the same ones there
+LIGHTING = "g_LocalSpaceSHNode"                     # the light around a car: only the game can fill it in
+
+
+def packed(inputs):
+    """(size, offsets) of the values of a pass: one behind the other (so it is in all of the game's 8,020 passes)."""
+    at, offsets = 0, []
+    for _name, kind, count in inputs:
+        offsets.append(at)
+        at += VALUE_SIZE[kind] * count
+    return at, offsets
+
+
+def _with_layout(raw, old, new, stride):
+    """Vertex rows in another format: what both have is taken over, and what is new does nothing."""
+    out = np.zeros((len(raw), stride), np.uint8)
+    for e in new:
+        there = find(old, e.usage, e.index)
+        size = TYPE_SIZE[e.type]
+        if there is not None and there.type == e.type:
+            out[:, e.offset:e.offset + size] = raw[:, there.offset:there.offset + size]
+        elif there is not None and there.type in (FLOAT3, FLOAT4, HALF2, HALF4) and e.type in (FLOAT3, FLOAT4, HALF2, HALF4):
+            encode(out, e, decode(raw, there))
+        elif e.usage == TEXCOORD and e.type in (HALF2, HALF4) and find(old, TEXCOORD) is not None:
+            encode(out, e, decode(raw, find(old, TEXCOORD), 2))         # bumps and such lie where the picture lies
+        elif e.usage == TEXCOORD and e.index == 2 and e.type == UBYTE4N:
+            out[:, e.offset:e.offset + 4] = NOT_AT_ALL
+        elif e.usage == TEXCOORD and e.index == 3 and e.type == UBYTE4N:
+            normal = find(old, NORMAL)
+            if normal is not None and normal.type == UBYTE4N:
+                out[:, e.offset:e.offset + 4] = raw[:, normal.offset:normal.offset + 4]
+        elif e.usage in COLORS:
+            # cars: daylight as at a spot in the open; everything else: white
+            out[:, e.offset:e.offset + 4] = (106, 127, 127, 127) if any(x.type == HALF4 and x.usage == POSITION for x in new) else 255
+    return out
+
+
+def write_tangents(raw, elements, triangles, group):
+    """Fills in which way a picture lies on the surface, for effects with bumps. Props have it in texture coordinates 1,
+    refracting effects in 2 and 3. As the game's own files have it: the direction of u, and that of v, turned around; the
+    fourth byte of the first form is 255 where the picture isn't mirrored."""
+    slots = [find(elements, TEXCOORD, i) for i in (1, 2, 3)]
+    if group != "mesh" or not any(e is not None and e.type == UBYTE4N for e in slots) or not len(triangles):
+        return
+    pos, uv = decode(raw, find(elements, POSITION), 3).astype(float), decode(raw, find(elements, TEXCOORD), 2).astype(float)
+    normal = decode(raw, find(elements, NORMAL), 3)
+    tris = np.asarray(triangles, np.int64)
+    p, t = pos[tris], uv[tris]
+    e1, e2, d1, d2 = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0], t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+    area = d1[:, 0] * d2[:, 1] - d2[:, 0] * d1[:, 1]
+    area = np.where(np.abs(area) < 1e-12, 1e-12, area)[:, None]
+    along = []
+    for v in ((e1 * d2[:, 1:2] - e2 * d1[:, 1:2]) / area, (e2 * d1[:, 0:1] - e1 * d2[:, 0:1]) / area):
+        v = v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9)
+        total = np.zeros((len(raw), 3))
+        for corner in range(3):
+            np.add.at(total, tris[:, corner], v)
+        along.append(total / np.maximum(np.linalg.norm(total, axis=1, keepdims=True), 1e-9))
+    straight = (np.cross(normal, along[0]) * along[1]).sum(1) >= 0
+    for e, v in zip(slots, (along[0], along[0], along[1])):
+        if e is not None and e.type == UBYTE4N:
+            encode(raw, e, -v)
+            raw[:, e.offset + 3] = np.where(straight, 255, 0) if e.index == 1 else 0
+
+
+def _versions(item):
+    """The version numbers of a record, for one more of its kind."""
+    return {k: v for k, v in item.items() if k.startswith("_")}
+
+
+def bends(recipe):
+    """Whether an effect moves the part along with the car's bend points in a crash."""
+    return recipe["group"] == "car" and any(usage == TEXCOORD and index == 4 for _s, _o, _t, _m, usage, index in recipe["decl"])
+
+
+def can_bend(scene, part):
+    return part.vb is not None and find(layout(vertex_buffer(scene, part.vb)), TEXCOORD, 4) is not None
+
+
+def with_effect(scene, host, recipe, numbers=None):
+    """A template for add_part() that is like the part `host`, but drawn with an effect that the model may lack: `recipe`
+    is one of presets/recipes.json (tools/scan_recipes.py), of the group that the host's own effect belongs to. What the
+    model needs for that effect is added to it: its name, its inputs, a vertex declaration and a vertex buffer.
+    `numbers`: {input: values} to start with. The textures are the caller's business; until then they are number 0, only
+    dents and scratches are those of the model's other parts, if they have any."""
+    import copy
+    rl = host.rl
+    if host.kind != "static" or host.vb is None:
+        raise PartsError("only a part of its own can get another effect")
+    types, table = rl["materials"]["types"], _values_table(rl)
+    host_main = table["sets"][host.values]
+
+    def kinds_of(one):
+        """(input, its number in the list of values) of a value set."""
+        at = 0
+        for el in types[one["type"]]["elements"]:
+            yield el, at
+            at += el["count"]
+
+    # one stream per kind: 0 the vertices, 3 the tangents (none is stored), 1 the car's lighting or a person's bones.
+    # The host's, or as another part has it
+    streams = [next((st for rec in [host.record] + rl["static"]["items"] for st in rec["streams"] if st["w"][1] == kind), None)
+               for kind in recipe["kinds"]]
+    host_sets = [table["sets"][st["buffer"]["a"]] if st is not None else None for st in streams]
+
+    def read_by_game(name, own=False):
+        """What an input that the game fills in reads: as on the host, or (not `own`) on any part."""
+        for one in [host_main] + [s for s in host_sets if s] + ([] if own else table["sets"]):
+            for el, at in kinds_of(one):
+                if el["name"] == name and el["type"] == 9 and one["values"]:
+                    return el["count"], copy.deepcopy(one["values"][at:at + el["count"]])
+        if name == LIGHTING and _extra_lists(rl):
+            lists = _extra_lists(rl)
+            for k, one in enumerate(lists[0]["values"]["sets"]):
+                names = [x["name"] for x in lists[0]["types"][one["type"]]["elements"]]
+                if names == ["VehicleSHNode"]:
+                    return 1, [{"_v": 0, "a": k, "b": 1}]
+        return None
+
+    def dents(name):
+        family = recipe["name"].lower().split("_")[:2]
+        found = None
+        for one in table["sets"]:
+            for el, at in kinds_of(one):
+                if el["name"] == name and el["type"] == 7 and one["values"]:
+                    if types[one["type"]]["effect"].lower().split("_")[:2] == family:
+                        return one["values"][at]
+                    found = found or one["values"][at]
+        return found
+
+    # which form of each pass. A car's lighting pass has two: the one that reads only what this car has, the host's first.
+    # A number that the game would change by itself stands still where the host has nothing that changes it
+    forms, animated = [], recipe["group"] != "car"
+    for choices, had in zip(recipe["passes"], host_sets):
+        have = {el["name"]: el["type"] for el in types[had["type"]]["elements"]} if had else {}
+        fits = [f for f in choices if all(t != 9 or read_by_game(n, animated) is not None for n, t, _c in f["inputs"])]
+        if fits:
+            form = max(fits, key=lambda f: sum(have.get(n) == t for n, t, _c in f["inputs"]))
+        else:
+            form = choices[0]
+        inputs = []
+        for name, t, count in form["inputs"]:
+            found = read_by_game(name, animated) if t == 9 else None
+            if t == 9 and found is None:
+                if name in (LIGHTING, "g_mPalette"):
+                    raise PartsError("the model lacks what the effect reads: " + ("its bones" if name == "g_mPalette" else "its light"))
+                t, count = 6, 4
+            inputs.append([name, t, found[0] if found else count])
+        forms.append((form["named"], form["b"], inputs))
+
+    # from here on the model changes
+    effects = scene["scene"]["effects"]["items"]
+    low = recipe["name"].lower()
+    number = next((i for i, e in enumerate(effects) if e["name"].lower() == low), None)
+    if number is None:
+        number = len(effects)
+        effects.append({**_versions(effects[0]), "name": recipe["name"]})
+
+    def type_of(named, b, inputs):
+        name = effects[number]["name"] if named else ""
+        for i, t in enumerate(types):
+            # (some cars list an effect twice, in small and in capital letters)
+            if t["effect"].lower() == name.lower() and (not named or t["list"] == number) and [
+                    [e["name"], e["type"], e["count"]] for e in t["elements"]] == inputs:
+                return i
+        size, offsets = packed(inputs)
+        types.append({**_versions(types[0]), "effect": name,
+                      "elements": [{"_v": 0, "name": n, "type": t, "count": c} for n, t, c in inputs],
+                      "size": size, "align": 4 if inputs else 1, "offsets": offsets, "list": number if named else NULL, "b": b})
+        return len(types) - 1
+
+    record = copy.deepcopy(host.record)
+    record["streams"] = []
+    blank = None
+    for i, ((named, b, inputs), st) in enumerate(zip(forms, streams)):
+        if st is None:
+            # no buffer: every stream but the first is like that in all of the game's models
+            nothing = next((k for k, ref in enumerate(rl["vb"]["items"]) if ref[0] == NULL), None)
+            if nothing is None:
+                nothing = len(rl["vb"]["items"])
+                rl["vb"]["items"].append([NULL, NULL])
+            st = {**_versions(host.record["streams"][0]), "w": [nothing, recipe["kinds"][i], 0, 0], "buffer": {"_v": 0, "a": 0, "b": 0}}
+        st = copy.deepcopy(st)
+        record["streams"].append(st)
+        kind, values = type_of(named, b, inputs), []
+        for name, t, count in inputs:
+            if t == 9:
+                values += read_by_game(name, animated)[1]
+            elif t == 7:
+                values.append((dents(name) if name in DENTS else None) or bytes(4))
+            elif t == 6 and i == 0:
+                given = list((numbers or {}).get(name, ()))[:count]
+                values += [np.float32(x).tobytes() for x in given + [0.0] * (count - len(given))]
+            else:
+                values += [bytes(VALUE_SIZE[t])] * count
+        made = {"type": kind, "values": values}
+        if i == 0:
+            blank = made
+            continue
+        same = next((k for k, one in enumerate(table["sets"]) if one["type"] == kind and one["values"] == values), None)
+        if same is None:
+            same = len(table["sets"])
+            table["sets"].append(made)
+            table["total"] += types[kind]["size"]
+        st["buffer"]["a"] = same
+
+    # the vertex declaration, and a vertex buffer of that format
+    decls = scene["scene"]["decls"]["items"]
+    keys = ("stream", "offset", "type", "method", "usage", "index")
+    decl = next((i for i, d in enumerate(decls) if [[e[k] for k in keys] for e in d["items"]] == recipe["decl"]), None)
+    if decl is None:
+        decl = len(decls)
+        decls.append({**_versions(decls[0]), "items": [{**_versions(decls[0]["items"][0]), **dict(zip(keys, e))}
+                                                       for e in recipe["decl"]]})
+    wanted = [([t, method, usage, index], offset) for stream, offset, t, method, usage, index in recipe["decl"] if stream == 0]
+    slot = None
+    for i in range(len(rl["vb"]["items"])):
+        ref = _ref(rl["vb"], i)
+        if ref is not None:
+            vb = vertex_buffer(scene, ref)
+            if [(e["w"], o) for e, o in zip(vb["elements"], vb["offsets"])] == wanted:
+                slot = i
+                break
+    old = vertex_buffer(scene, host.vb)
+    if slot is None:
+        buffers = scene["packages"][host.vb[0]]["levels"][0]["vb"]["items"]
+        last_type, last_offset = wanted[-1][0][0], wanted[-1][1]
+        buffers.append({**_versions(old), "tag": old["tag"], "stride": last_offset + TYPE_SIZE[last_type],
+                        "elements": [{**_versions(old["elements"][0]), "w": w} for w, _o in wanted],
+                        "offsets": [o for _w, o in wanted], "count": 0, "blob": {**old["blob"], "data": b""}})
+        slot = len(rl["vb"]["items"])
+        rl["vb"]["items"].append([host.vb[0], len(buffers) - 1])
+    vb_ref = tuple(rl["vb"]["items"][slot])
+    vb = vertex_buffer(scene, vb_ref)
+    # solid, cut out or see-through: as the host is, where the game has this effect that way, else the usual one
+    looks = [(states[:3] + [bytes.fromhex(states[3])] + states[4:], bucket) for states, bucket in recipe["looks"]]
+    states, bucket = next((x for x in looks if x == (host.record["states"], _bucket(rl, host.number))), looks[0])
+    record["w"][0], record["w"][1] = number, decl
+    record["states"] = list(states)
+    record["streams"][0]["w"][0] = slot
+    raw = rows(old)[host.base:host.base + host.span]
+    return replace(host, record=record, material=number, vb=vb_ref, base=0, blank=blank, bucket=bucket, group=recipe["group"],
+                   vertices=_with_layout(raw, layout(old), layout(vb), vb["stride"]))
+
+
+# ---- bones ---------------------------------------------------------------------------------------
+#
+# A corner of a person holds four numbers (texture coordinates 3) and four weights (texture coordinates 4, together 255, the
+# largest first). The numbers count in the part's own list of bones: its input g_mPalette, whose values name entries of an
+# extra list, each called like a bone. Checked over all 1,874 such parts of the game: no number goes beyond the list.
+
+PALETTE = "g_mPalette"
+
+
+def _palette(part):
+    """(stream, value set, input) that holds the part's bones, or None."""
+    types, sets = part.rl["materials"]["types"], _values_table(part.rl)["sets"]
+    for st in part.record["streams"][1:]:
+        if st["buffer"]["a"] < len(sets):
+            one = sets[st["buffer"]["a"]]
+            elements = types[one["type"]]["elements"]
+            if len(elements) == 1 and elements[0]["name"] == PALETTE:
+                return st, one, elements[0]
+    return None
+
+
+def _bone_name(rl, value):
+    lists = _extra_lists(rl)
+    if not 0 < value["b"] <= len(lists):
+        return ""
+    table = lists[value["b"] - 1]
+    kind = table["types"][table["values"]["sets"][value["a"]]["type"]]
+    return kind["elements"][0]["name"] if len(kind["elements"]) == 1 else ""
+
+
+def bones(part):
+    """The names of the bones that move the part's corners, in the order in which the corners count them."""
+    found = _palette(part)
+    return [_bone_name(part.rl, v) for v in found[1]["values"]] if found else []
+
+
+def add_bones(part, wanted):
+    """Puts more bones into the part's list. Returns those that the model doesn't have."""
+    found = _palette(part)
+    if found is None:
+        return list(wanted)
+    stream, one, element = found
+    rl, known = part.rl, {}
+    for k, table in enumerate(_extra_lists(rl), 1):
+        for row, st in enumerate(table["values"]["sets"]):
+            kind = table["types"][st["type"]]
+            if kind["effect"] == "AnimatedParam" and len(kind["elements"]) == 1:
+                known.setdefault(kind["elements"][0]["name"], {"_v": 0, "a": row, "b": k})
+    new = [name for name in wanted if name in known and name not in bones(part)]
+    if new:
+        types, table = rl["materials"]["types"], _values_table(rl)
+        old = types[one["type"]]
+        count = element["count"] + len(new)
+        size, offsets = packed([[PALETTE, 9, count]])
+        kind = next((i for i, t in enumerate(types) if t["list"] == old["list"] and t["effect"] == old["effect"] and [
+            (e["name"], e["count"]) for e in t["elements"]] == [(PALETTE, count)]), None)
+        if kind is None:
+            kind = len(types)
+            types.append({**old, "elements": [{**element, "count": count}], "size": size, "offsets": offsets})
+        table["sets"].append({"type": kind, "values": [dict(v) for v in one["values"]] + [dict(known[n]) for n in new]})
+        table["total"] += size
+        stream["buffer"]["a"] = len(table["sets"]) - 1
+    return [name for name in wanted if name not in known]
+
+
 def add_part(scene, template, element, vertices, lods):
     """Adds a static part drawn like `template` (same effect, vertex format, material values
     to start from, draw bucket) on `element`, with new geometry: `vertices` rows in the
@@ -524,7 +849,7 @@ def add_part(scene, template, element, vertices, lods):
     # its own material values (a copy of the template's, edited by the caller), its element
     table = _values_table(rl)
     types = rl["materials"]["types"]
-    main = copy.deepcopy(table["sets"][template.values])
+    main = copy.deepcopy(template.blank if template.blank is not None else table["sets"][template.values])
     table["sets"].append(main)
     table["total"] += types[main["type"]]["size"]
     rec["streams"][0]["buffer"]["a"] = len(table["sets"]) - 1
@@ -543,7 +868,7 @@ def add_part(scene, template, element, vertices, lods):
 
     # into the template's draw bucket, with its box and visibility
     statics = rl["static"]["items"]
-    bucket = _bucket(rl, template.number)
+    bucket = _bucket(rl, template.number) if template.bucket is None else template.bucket
     six = rl["six"]["items"]
     number = six[bucket]["w"][1] + six[bucket]["w"][0] if six else len(statics)
     statics.insert(number, rec)

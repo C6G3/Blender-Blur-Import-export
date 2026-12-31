@@ -4,20 +4,22 @@ File > Import > Blur Model (.model) brings in a model with its part hierarchy,
 materials (Blur effects as node groups) and the textures stored in it.
 File > Export > Blur Model (.model) writes it back with the meshes' edits.
 File > Import and Export > Blur Animation (.cycle) do the same for the way its
-parts move: keyframes on the empties that stand for them. Object > Add Hinge for
-Blur Part puts a hinge under one, at the 3D cursor.
+parts move: keyframes on the empties that stand for them.
 Material Properties > Blur Material picks a Blur effect for any material and
-wires up its texture slots.
+wires up its texture slots. The Blur tab in the sidebar of the 3D view (N) has all
+of it in one place, with tools for parts, pivots, hinges and collision, and a
+check. It also builds a car of your own on one of the game's (donor.py).
 """
 
 import os
+import textwrap
 import time
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper, ImportHelper
 
-from . import animation, exporter, importer, materials
+from . import animation, donor, editing, exporter, importer, materials
 from .blur import cycle
 from .blur import model as blurmodel
 
@@ -50,18 +52,7 @@ class BLUR_OT_import_model(bpy.types.Operator, ImportHelper):
         return {"FINISHED"}
 
 
-def _roots(context):
-    """The imported model to export: the active object's, else the one the selection belongs
-    to, else the scene's (any one object of a model is enough, nothing needs selecting when
-    the scene holds one model)."""
-    active = exporter.model_root(context.active_object)
-    if active is not None:
-        return [active]
-    picked = {exporter.model_root(o) for o in context.selected_objects}
-    picked.discard(None)
-    if not picked:
-        picked = {o for o in context.scene.objects if "blur_model" in o}
-    return sorted(picked, key=lambda o: o.name)
+_roots = editing.model_roots
 
 
 class BLUR_OT_export_model(bpy.types.Operator, ExportHelper):
@@ -94,6 +85,12 @@ class BLUR_OT_export_model(bpy.types.Operator, ExportHelper):
             self.report({"ERROR"}, "Several Blur models here: click any object of the one to export")
             return {"CANCELLED"}
         root = roots[0]
+        if "blur_donor" in root:
+            try:
+                donor.refresh(context, root)
+            except donor.DonorError as e:
+                self.report({"ERROR"}, f"Can't export: {e}")
+                return {"CANCELLED"}
         source = bpy.path.abspath(self.source or root["blur_model"])
         if not os.path.isfile(source):
             self.report({"ERROR"}, f"The original model isn't at {source}: point Original Model at it")
@@ -103,12 +100,64 @@ class BLUR_OT_export_model(bpy.types.Operator, ExportHelper):
             return {"CANCELLED"}
         started = time.perf_counter()
         try:
-            exporter.export_model(context, root, source, self.filepath)
+            summary, notes = exporter.export_model(context, root, source, self.filepath)
         except (exporter.ExportError, blurmodel.ModelError, OSError) as e:
             self.report({"ERROR"}, f"Can't export: {e}")
             return {"CANCELLED"}
-        self.report({"INFO"}, f"Exported {os.path.basename(self.filepath)} in {time.perf_counter() - started:.1f} s")
+        # a box only for what isn't in the file as it is here; the rest is for the console, and for Check Model
+        notes = list(dict.fromkeys(notes))
+        warnings = [n for n in notes if any(lost in n for lost in exporter.LOST)]
+        for note in notes:
+            self.report({"WARNING"} if note in warnings else {"INFO"}, note)
+        self.report({"INFO"}, f"Exported {os.path.basename(self.filepath)} in {time.perf_counter() - started:.1f} s: {summary}")
+        if warnings:
+            _show(context, "Exported, but not everything as it is here", warnings)
         return {"FINISHED"}
+
+
+def _show(context, title, lines, most=12):
+    """A box with these lines, broken where they are long (without a window there is only the console)."""
+    if bpy.app.background:
+        return
+
+    def draw(menu, _context):
+        for line in lines[:most]:
+            for i, piece in enumerate(textwrap.wrap(line, 110)):
+                menu.layout.label(text=piece, icon="BLANK1" if i else "ERROR")
+        if len(lines) > most:
+            menu.layout.label(text=f"… and {len(lines) - most} more: Window > Toggle System Console", icon="BLANK1")
+
+    context.window_manager.popup_menu(draw, title=title, icon="INFO")
+
+
+def _effects_there(obj):
+    """The effects that the model of an object has, or None when that isn't known."""
+    root = exporter.model_root(obj)
+    if root is None:
+        return None
+    if "blur_effects" not in root:          # imported with 0.3.1 or before
+        source = bpy.path.abspath(root["blur_model"])
+        try:
+            root["blur_effects"] = ";".join(exporter.effects_of(source))
+        except (blurmodel.ModelError, exporter.ExportError, OSError):
+            return None
+    return [e for e in root["blur_effects"].split(";") if e]
+
+
+def _about_effect(obj, effect):
+    """What the export will make of a material's new effect, where that isn't what was asked for."""
+    lines = []
+    there = _effects_there(obj)
+    if there is not None and effect.lower() not in (e.lower() for e in there) and not (
+            effect.lower() in materials.recipes() and any(          # a rim can only get what rims have
+                e.lower().startswith("veh_") and (effect.lower().startswith("veh_alloy") or not e.lower().startswith("veh_alloy"))
+                for e in there)):
+        near = materials.stand_ins(effect, there)
+        name = effect.rsplit(".", 1)[0]
+        lines.append(f"{name} can't be added to this model, so "
+                     + (f"the export draws it with {near[0].rsplit('.', 1)[0]}, the nearest one it has" if near else
+                        "the export leaves the part as it was. The model has: " + ", ".join(e.rsplit(".", 1)[0] for e in there)))
+    return lines
 
 
 def _is_model_there(cls, context):
@@ -148,7 +197,7 @@ class BLUR_OT_import_animation(bpy.types.Operator, ImportHelper):
             return {"CANCELLED"}
         self.report({"INFO"}, f"Imported {os.path.basename(self.filepath)}: {len(moving)} part(s) move")
         if missing:
-            self.report({"WARNING"}, f"Not in the model, so left out: {', '.join(missing)}")
+            self.report({"INFO"}, f"Not in the model, so left out: {', '.join(missing)}")
         return {"FINISHED"}
 
 
@@ -225,17 +274,37 @@ class BLUR_OT_add_hinge(bpy.types.Operator):
         return {"FINISHED"}
 
 
+_items = []         # Blender doesn't keep the texts of a menu that is made while it opens; somebody has to
+
+
 def _effect_items(self, context):
+    """The effects to choose from: on a part of a model, those that go with what the model has (cars, props, people...)."""
+    root = exporter.model_root(getattr(context, "object", None))
+    recipes = materials.recipes()
+    there = [e.lower() for e in str(root.get("blur_effects", "")).split(";")] if root is not None else []
+    groups = {recipes[e]["group"] for e in there if e in recipes}
+
+    def fits(effect):
+        low = effect.lower()
+        return not groups or low in there or low in recipes and recipes[low]["group"] in groups
+
     items = []
     by_cat = {}
-    for effect in sorted(materials.presets(), key=str.lower):
+    for effect in sorted(filter(fits, materials.presets()), key=str.lower):
         by_cat.setdefault(materials.category(effect), []).append(effect)
     for cat in ("Vehicle", "World", "Characters", "Effects"):
         for effect in by_cat.get(cat, []):
             p = materials.presets()[effect]
             desc = f"{cat}: used on {p['parts']} part(s) in {p['models']} model(s)"
             items.append((effect, effect.rsplit(".", 1)[0], desc))
-    return items or [("NONE", "No presets", "presets/effects.json is missing")]
+    _items[:] = items or [("NONE", "No presets", "presets/effects.json is missing")]
+    return _items
+
+
+def _donor_path(context):
+    chosen = donor.settings(context)
+    root = donor.root_in(chosen.donor) if chosen is not None else None
+    return str(root["blur_model"]) if root is not None else ""
 
 
 class BLUR_OT_set_effect(bpy.types.Operator):
@@ -261,6 +330,7 @@ class BLUR_OT_set_effect(bpy.types.Operator):
             return {"CANCELLED"}
         obj = context.object
         mat = obj.active_material
+        before = materials.material_effect(mat) if mat else ""
         if mat is None:
             mat = materials.new_material(self.effect)
             if obj.material_slots:
@@ -269,7 +339,17 @@ class BLUR_OT_set_effect(bpy.types.Operator):
                 obj.data.materials.append(mat)
         else:
             materials.setup_material(mat, self.effect)
-        self.report({"INFO"}, f"{mat.name}: {self.effect}")
+        root = donor.chosen_root(context) or exporter.model_root(obj)
+        materials.fill_shared(mat, str(root["blur_model"]) if root is not None else _donor_path(context))
+        if materials.texture_inputs(self.effect) and (not before or not materials.texture_inputs(before)):
+            mat["blur_new_effect"] = True       # its faces were never laid out for a picture (Check Model looks)
+        kept = [n.image.name for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.image is not None and materials.texture_role(n.name) == "color"]
+        self.report({"INFO"}, f"{mat.name}: {self.effect}" + (f", with the picture {kept[0]}" if kept and not before else ""))
+        lines = _about_effect(obj, self.effect) if before.lower() != self.effect.lower() else []
+        for line in lines:
+            self.report({"WARNING"}, line)
+        if lines:
+            _show(context, f"{mat.name}: {self.effect}", lines)
         return {"FINISHED"}
 
 
@@ -330,7 +410,7 @@ class BLUR_PT_material(bpy.types.Panel):
         if preset is None:
             layout.label(text="Not a known effect (kept as imported).", icon="INFO")
         preview = materials.preview_image(mat)
-        if preview is not None:
+        if preview is not None and not materials.has_plain_colour(effect):
             box = layout.box()
             row = box.row()
             row.prop(preview, "generated_color", text="Viewport colour")
@@ -355,8 +435,10 @@ class BLUR_PT_material(bpy.types.Panel):
         if numbers:
             box = layout.box()
             box.label(text="Parameters", icon="PROPERTIES")
+            plain = {f"{materials.PLAIN_COLOUR} {i}": word for i, word in ((4, "red"), (5, "green"), (6, "blue"))} \
+                if materials.has_plain_colour(effect) else {}
             for sock in numbers:
-                box.prop(sock, "default_value", text=sock.name)
+                box.prop(sock, "default_value", text=f"{sock.name} ({plain[sock.name]})" if sock.name in plain else sock.name)
 
 
 def menu_import(self, context):
@@ -369,14 +451,8 @@ def menu_export(self, context):
     self.layout.operator(BLUR_OT_export_animation.bl_idname, text="Blur Animation (.cycle)")
 
 
-def menu_object(self, context):
-    if _roots(context):
-        self.layout.separator()
-        self.layout.operator(BLUR_OT_add_hinge.bl_idname, icon="EMPTY_ARROWS")
-
-
 classes = (BLUR_OT_import_model, BLUR_OT_export_model, BLUR_OT_import_animation, BLUR_OT_export_animation,
-           BLUR_OT_add_hinge, BLUR_OT_set_effect, BLUR_OT_open_texture, BLUR_PT_material)
+           BLUR_OT_add_hinge, BLUR_OT_set_effect, BLUR_OT_open_texture, BLUR_PT_material, *editing.CLASSES)
 
 
 def register():
@@ -384,11 +460,11 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.TOPBAR_MT_file_import.append(menu_import)
     bpy.types.TOPBAR_MT_file_export.append(menu_export)
-    bpy.types.VIEW3D_MT_object.append(menu_object)
+    bpy.types.Scene.blur_car = bpy.props.PointerProperty(type=donor.BLUR_PG_car)
 
 
 def unregister():
-    bpy.types.VIEW3D_MT_object.remove(menu_object)
+    del bpy.types.Scene.blur_car
     bpy.types.TOPBAR_MT_file_export.remove(menu_export)
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)
     for cls in reversed(classes):

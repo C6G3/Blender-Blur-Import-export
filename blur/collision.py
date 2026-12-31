@@ -16,7 +16,8 @@ tools/research/blur_physics.py (every stream in the game parses to its end).
     2      box: f32 half extents[3]
     3      convex hull: u32 nv, u32 nt, f32 points[nv][3], u32 corners[nt][3]
     4      sphere: f32 radius (v>=4)
-    5      capsule, 6 cylinder, 15 cone: f32 height (along y), f32 radius (v>=4)
+    5      capsule, 6 cylinder: f32 height (along y), f32 radius (v>=4)
+    15     cone: f32 radius, f32 height (v>=4)
     7      body: u32 count, u32 (v>=6), count x (u32 type, fields, f32, f32 rotation[9],
            f32 position[3], f32[9]) — placed relative to the body
     10     placed copy: u32 handle of the template (v>=4)
@@ -150,8 +151,10 @@ def _shape(r, t, version):
         s["_hull_end"] = r.p
     elif t == 4:
         s["radius"] = r.f32() if version >= 4 else 0.0
-    elif t in (5, 6, 15):
+    elif t in (5, 6):
         s["height"], s["radius"] = r.f32(2) if version >= 4 else (0.0, 0.0)
+    elif t == 15:
+        s["radius"], s["height"] = r.f32(2) if version >= 4 else (0.0, 0.0)
     elif t == 7:
         s["_count"] = r.p
         count = r.u32()
@@ -205,11 +208,89 @@ def hull_bytes(vertices, triangles):
     return out
 
 
+# where the words of a shape or body are, counted from its beginning (version 7 and later)
+AT_MARGIN, AT_MATERIAL, AT_FLAGS, AT_SHARE, AT_HANDLE, AT_CENTRE = 4, 16, 20, 28, 32, 36
+FIRST_HANDLE = 0xE0000000       # the handles of shapes in a body count up from here
+SOLID_CAR, SOLID = 0x15F, 0x11F  # flags of a body with something solid in it, on cars and on everything else
+KINDS = {"box": 2, "hull": 3, "sphere": 4, "capsule": 5, "cylinder": 6, "cone": 15}
+
+
+def shape_fields(kind, size, vertices=None, triangles=None):
+    """What says how big a shape is. size: a box's half lengths, or (height along y, radius); a sphere's (0, radius)."""
+    if kind == "hull":
+        return hull_bytes(vertices, triangles)
+    if kind == "box":
+        return struct.pack("<3f", *size)
+    if kind == "sphere":
+        return struct.pack("<f", size[1])
+    return struct.pack("<2f", *(reversed(size) if kind == "cone" else size))
+
+
+def margins(kind, size, vertices=None):
+    """The two numbers in front of a shape. As in the game's files: a fifth of its smallest measure from the middle, and
+    a small part of its length."""
+    if kind == "sphere":
+        return 0.0, 0.01
+    if kind == "hull":
+        spans = [max(v[k] for v in vertices) - min(v[k] for v in vertices) for k in range(3)]
+        return min(spans) / 10, min(spans) / 2000
+    if kind == "box":
+        return min(size) / 5, min(size) / 1000
+    if kind == "capsule":
+        return size[1], size[0] / 200
+    return min(size) / 5, max(size) / 1000
+
+
+def volume(kind, size, vertices=None, triangles=None):
+    if kind == "hull":
+        total = 0.0
+        for a, b, c in triangles:
+            (ax, ay, az), (bx, by, bz), (cx, cy, cz) = vertices[a], vertices[b], vertices[c]
+            total += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+        return abs(total) / 6
+    if kind == "box":
+        return 8 * size[0] * size[1] * size[2]
+    height, radius = size
+    round_ = 3.141592653589793 * radius * radius
+    return {"sphere": round_ * radius * 4 / 3, "cylinder": round_ * height, "cone": round_ * height / 3,
+            "capsule": round_ * (height + radius * 4 / 3)}[kind]
+
+
+def shape_in_body(kind, size, handle, material, flags, share, rotation, position, vertices=None, triangles=None):
+    """The bytes of a new shape in a body."""
+    out = struct.pack("<I2f4IfI3f2I", KINDS[kind], *margins(kind, size, vertices), 0, material, flags, 1, share, handle,
+                      0, 0, 0, 1, 0)
+    out += shape_fields(kind, size, vertices, triangles)
+    return out + struct.pack("<f9f3f9f", share, *rotation, *position, 1, 0, 0, 0, 1, 0, 0, 0, 1)
+
+
+# what a body without anything solid holds
+EMPTY_SHAPE = struct.pack("<I2f4IfI3f2I", 0, 0, 0.01, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0) + bytes(44) + struct.pack(
+    "<f9f3f9f", 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, *([0] * 9))
+
+
+def weight(triangles):
+    """(the middle of what closed shapes hold, how hard their surface is to turn about each axis, for one kilogram of it).
+    triangles: (n, 3, 3). The middles of the game's own bodies lie inside the shape, and what they say about turning is
+    closest to that of a hollow one."""
+    import numpy as np
+    t = np.asarray(triangles, float)
+    holds = (t[:, 0] * np.cross(t[:, 1], t[:, 2])).sum(1)
+    middle = (holds[:, None] * t.sum(1) / 4).sum(0) / holds.sum()
+    t = t - middle
+    area = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    spread = np.zeros((3, 3))
+    for v in (t[:, 0], t[:, 1], t[:, 2], t.sum(1)):
+        spread += np.einsum("i,ij,ik->jk", area, v, v)
+    spread /= 12 * area.sum()
+    return middle, np.eye(3) * np.trace(spread) - spread
+
+
 def write(data, start, end, changes):
     """The stream data[start:end] with `changes` applied: [(from, to, new bytes)], positions
     in `data` (from read()), not overlapping. A body's shape count is a change too."""
     out = bytearray(data[start:end])
-    for a, b, new in sorted(changes, key=lambda c: c[0], reverse=True):
+    for a, b, new in sorted(changes, key=lambda c: c[:2], reverse=True):       # (at one place: take out before putting in)
         if not start <= a <= b <= end:
             raise CollisionError(f"change outside the stream at {a:#x}")
         out[a - start:b - start] = new
