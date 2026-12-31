@@ -22,7 +22,7 @@ its parts move, and write it all back as files of the game.
 
 ## Install
 
-1. Download `blur_model_tools-….zip` from **[Releases](https://github.com/C6G3/Blender-Blur-Import-export/releases/latest)**. Don't
+1. Download `blur_model_tools-….zip` from **[Releases](https://github.com/C6G3/Blur-Model-Tools/releases/latest)**. Don't
    unpack it.
 2. Drag it into the window of Blender, and say *OK*. Or: *Edit ▸ Preferences ▸ Get Extensions ▸ ⌄ ▸ Install from Disk…*
 
@@ -52,7 +52,7 @@ hang on them.
   look at.
 - People come with their weights (vertex groups), but without a skeleton so far, so the animations of people can't be put on them.
 - Export to a new file and keep the original. Look at the result in the game before you share it.
-- Something is wrong? [Write it down here](https://github.com/C6G3/Blender-Blur-Import-export/issues).
+- Something is wrong? [Write it down here](https://github.com/C6G3/Blur-Model-Tools/issues).
 
 What is known about the files comes from [26Viewer](https://github.com/C6G3/26Viewer). How the add-on is built and tried:
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
