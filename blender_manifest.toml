@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "blur_model_tools"
-version = "0.4.0"
+version = "0.5.0"
 name = "Blur Model Tools"
 tagline = "Models and animations of Blur (2010), in and out"
 maintainer = "Wamburu G."

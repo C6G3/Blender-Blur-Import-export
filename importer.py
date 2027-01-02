@@ -7,7 +7,9 @@ Layout in the scene:
         e_exterior (mesh: the element's parts at detail level 0, one material slot each)
         e_door_left (empty) > e_door_left (mesh) ...
     collections "<model> LOD1".. hold lower detail levels, "<model> Shadow" the
-    shadow hulls (hidden)
+    shadow hulls, "<model> Collision" what things bump into (hidden). In the file
+    every part has a body where it stands, so each body hangs on its part:
+      e_door_left (empty) > COL e_door_left body (empty) > COL e_door_left hull (mesh)
 
 Coordinates: Blur is Direct3D (left-handed, x right, y up, z forward); Blender
 is right-handed z-up, so (x, y, z) -> (x, z, y). Swapping two axes mirrors the
@@ -49,6 +51,17 @@ def model_root(obj):
             return obj
         obj = obj.parent
     return None
+
+
+def world(obj, resting=None):
+    """The object's placement from its parent chain, with animated parts (`resting`, from
+    animation.at_beginning) where the file has them. (matrix_world isn't kept up to date for
+    objects in excluded collections, such as the hidden detail levels.)"""
+    if resting and obj in resting:
+        parent, place = resting[obj]
+        return world(parent, resting) @ place
+    m = obj.matrix_parent_inverse @ obj.matrix_basis
+    return world(obj.parent, resting) @ m if obj.parent is not None else m
 
 
 def element_matrix(e):
@@ -409,9 +422,15 @@ def _shape_mesh(shape, name):
     return mesh
 
 
-def import_collision(data, elements, model_name, parent_coll, root):
-    """The model's Coll chunk as objects in a "<model> Collision" collection. Returns the
-    collection (None if the model has none) and notes."""
+def _is_empty(shape):
+    """What the game's files have in a body that isn't solid: a mesh without corners."""
+    return shape["type"] == 0 and not shape["vertices"]
+
+
+def import_collision(data, elements, model_name, parent_coll, root, empties):
+    """The model's Coll chunk as objects in a "<model> Collision" collection. The body of a part
+    hangs on that part: `empties` has them by their number. Bodies with nothing in them are left
+    out. Returns the collection (None if the model has none) and notes."""
     path = chunks.find_path(chunks.parse(data), "Coll")
     if not path:
         return None, []
@@ -424,11 +443,12 @@ def import_collision(data, elements, model_name, parent_coll, root):
         return None, []
     coll = bpy.data.collections.new(f"{model_name} Collision")
     parent_coll.children.link(coll)
-    by_tag = {e.tag: e.name for e in elements if e.tag not in (0, 0xFFFFFFFF)}
+    by_tag = {e.tag: n for n, e in enumerate(elements) if e.tag not in (0, 0xFFFFFFFF)}
     templates = {}
 
     def label(shape, body=None):
-        el = by_tag.get((body or shape)["handle"])
+        number = by_tag.get((body or shape)["handle"])
+        el = elements[number].name if number is not None else ""
         kind = collision.TYPE_NAMES.get(shape["type"], f"type {shape['type']}")
         return f"COL {el} {kind}" if el else f"COL {kind}"
 
@@ -472,12 +492,22 @@ def import_collision(data, elements, model_name, parent_coll, root):
                 continue
             o = dict(src, handle=o["handle"], rotation=o["rotation"], position=o["position"])
         if o["type"] == 7:
+            if all(_is_empty(child) for child in o["shapes"]):
+                continue
             body = add(o, m, root, str(i), copy)
+            part = empties.get(by_tag.get(o["handle"]))
+            if part is not None:
+                body.parent = part
+                body.matrix_basis = world(part).inverted_safe() @ world(root) @ m
             for j, child in enumerate(o["shapes"]):
-                add(child, _placement(child["rotation"], child["position"]), body, f"{i}.{j}", copy, o)
+                if not _is_empty(child):
+                    add(child, _placement(child["rotation"], child["position"]), body, f"{i}.{j}", copy, o)
         else:
             add(o, m, root, str(i), copy)
     root["blur_shapes"] = ";".join(shape_ids)   # what was imported: a shape missing now was deleted
+    if not shape_ids:
+        bpy.data.collections.remove(coll)
+        return None, []
     return coll, []
 
 
@@ -592,7 +622,7 @@ def import_model(context, path, all_lods=False, shadows=True, collisions=True):
         if lod:
             _exclude(context, c)
     if collisions:
-        coll_coll, notes = import_collision(data, elements, model_name, coll, root)
+        coll_coll, notes = import_collision(data, elements, model_name, coll, root, dict(enumerate(empties)))
         model.notes.extend(notes)
         if coll_coll is not None:
             _exclude(context, coll_coll)

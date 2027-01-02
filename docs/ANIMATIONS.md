@@ -52,8 +52,9 @@ again.
 ## Where it goes
 
 - In place of one of the game's: *Replace* in 26Viewer, under the same name.
-- Into an add-on car, folder `animations`. With [BlurTriggers](https://github.com/C6G3/BlurTriggers), a click in the game plays it: the
-  line `Clip=door.cycle` in the car's `BlurTriggers.ini`.
+- Into an add-on car, folder `animations`. With [BlurTriggers](https://github.com/C6G3/BlurTriggers), a click in the game plays it:
+  `"clip": "door.cycle"` in the car's `BlurTriggers.json`.
+  [This example](https://github.com/C6G3/BlurTriggers/blob/main/docs/MODDING.md#example-2-a-roof-that-opens) shows the full trigger.
 
 ## The file
 

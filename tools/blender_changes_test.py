@@ -163,7 +163,7 @@ def main():
     scaled_id, deleted_id = str(scaled["blur_shape"]), str(deleted["blur_shape"])
     scaled.scale = (1.5, 1.5, 1.5)
     bpy.data.objects.remove(deleted)
-    body = next(o for o in bpy.data.objects if o.get("blur_collision") == "body" and o.name not in by_body)
+    body = next(h.parent for h in hulls if h.parent != scaled.parent)
     body_id = str(body["blur_shape"])
     body.location.z += 0.5
 
@@ -207,8 +207,8 @@ def main():
     check(f"collision: hull scaled ({np.ptp(a, 0).round(3)} -> {np.ptp(b, 0).round(3)})",
           np.allclose(np.ptp(b, 0), np.ptp(a, 0) * 1.5, atol=1e-3))
     bi = int(body_id)
-    check(f"collision: body moved up ({cold[bi]['position'][1]:.3f} -> {cnew[bi]['position'][1]:.3f})",
-          abs(cnew[bi]["position"][1] - cold[bi]["position"][1] - 0.5) < 1e-4)
+    check(f"collision: body moved up ({cold[bi]['centre'][1]:.3f} -> {cnew[bi]['centre'][1]:.3f}), and it still belongs where its part is",
+          abs(cnew[bi]["centre"][1] - cold[bi]["centre"][1] - 0.5) < 1e-4 and cnew[bi]["position"] == cold[bi]["position"])
     check("collision: same number of objects", len(cnew) == len(cold))
 
     clear()

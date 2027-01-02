@@ -18,12 +18,15 @@ PLACES = ("", "Left", "Right", "Centre", "Front", "FrontLeft", "FrontRight", "Ba
 
 # Names that only the plugin BlurAddOns (github.com/C6G3/BlurAddOns) knows. The plain game draws such a part like any other
 # with a name of its own; with the plugin a script can move it. The words behind are free: e_Needle_Speed, e_Extra_Spoiler.
-# The last three are lamps and places that the plugin itself uses: e_HazardButton, e_Siren_1 to e_Siren_12, and e_Underglow_Front,
-# _Back, _Left and _Right.
+# The last six are lamps and places that the plugin itself uses: e_LowBeam_Left, e_HighBeam_Right_2, e_HazardButton, e_CabinLight_Reading,
+# e_Siren_1 to e_Siren_12, and e_Underglow_Front, _Back, _Left and _Right.
 PLUGIN = {"EngineBlock": "the engine, which shakes on its mounts", "Needle": "a needle of a dial",
           "MirrorSurface": "the glass of a mirror: the plugin shows there what is behind the car",
           "Extra": "anything else that a script shall move",
+          "LowBeam": "a headlight that is on with the low beam only",
+          "HighBeam": "a headlight that is on with the high beam only",
           "HazardButton": "the button for the hazard lights, which blinks with them",
+          "CabinLight": "a lamp in the cabin with a switch of its own: e_CabinLight_Reading_Left",
           "Siren": "a lamp of the siren: e_Siren_1 to e_Siren_12",
           "Underglow": "where the light below the car falls on the road: _Front, _Back, _Left or _Right"}
 

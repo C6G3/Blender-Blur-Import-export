@@ -14,10 +14,12 @@ Plain Python and numpy, and Blender's own API. Nothing to compile.
 | `editing.py` | The Blur tab: its buttons, and Check Model |
 | `donor.py`, `shapes.py` | A car of your own on a donor: its buttons and their part of the check; the convex shapes and the shadow |
 | `light.py` | *Bake Light*: how much daylight comes to each corner, and from which side |
-| `wheels.py` | *Make Wheels*: divides the rims, builds the rim file, calculates the numbers |
+| `wheels.py` | *Make Wheels*: divides the rims, joins the rings to the tires, builds the rim file, calculates the numbers. *Close Wheel Gaps* |
+| `camera.py` | *Chase Camera*: the camera behind the car, and its numbers for the data of the car |
+| `lamps.py` | *Cabin Lights*: the lights that the plugin BlurAddOns makes in a cabin, and their lines for `BlurAddOns.json` |
 | `presets/effects.json` | Every effect's passes, inputs, usual values and textures, and where it is used |
 | `presets/recipes.json` | How the game stores each effect: vertex format, draw states, passes. What a model gets that lacks it |
-| `BLUR_MATERIALS.md` | Every effect explained: `python tools/make_materials_doc.py` |
+| `docs/MATERIALS.md` | Every effect explained: `python tools/make_materials_doc.py`. Change the text in there, not in the document |
 
 ## How it is tried
 
@@ -48,7 +50,10 @@ top of each.
 | `blender_parts_test.py` | the buttons of the Blur tab: a new part, a name, a pivot, collision, the check |
 | `blender_donor_test.py` | builds one car of the game on another one, exports it and measures the file; the donor's wheels on a different body; an imported car that lacks parts |
 | `blender_mycar_test.py` | a first car from a different program: light, shared textures, pictures that stay, lamps that the donor lacks |
-| `blender_wheels_test.py` | puts a rim of the game back on its car, divides it again, and compares it with the file and the numbers of the game |
+| `blender_collision_test.py` | deletes and moves collision shapes, makes them again, and looks for each one below its part |
+| `blender_camera_test.py` | the chase camera: its usual position, moving it, and the numbers that come out |
+| `blender_lamps_test.py` | lights in the cabin: where they are, and the lines that come out |
+| `blender_wheels_test.py` | puts a rim of the game back on its car, divides it again, and compares it with the file and the numbers of the game. Looks through the wheels for gaps |
 | `measure_light.py` | compares *Bake Light* with the light in the cars of the game |
 | `blender_bones_test.py` | the vertex groups of a person |
 | `blender_uv_test.py` | the UV maps of lights that are on |

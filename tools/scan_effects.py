@@ -8,7 +8,7 @@ the most common value of every number input, which texture names fill each
 texture input, how many parts / models use it, where (kind of model, part
 names, example models). Writes the material presets the add-on ships
 (presets/effects.json), which tools/make_materials_doc.py turns into
-BLUR_MATERIALS.md.
+docs/MATERIALS.md.
 """
 
 import collections

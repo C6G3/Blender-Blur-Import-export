@@ -10,6 +10,7 @@ import sys
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("blur_model_tools", os.path.join(REPO, "__init__.py"), submodule_search_locations=[REPO])
@@ -115,10 +116,71 @@ for corner, objects in wheels._rims(root).items():
 check("the rings stay in the car", all(left[c] >= 0.75 * rings[c] for c in rings), (left, rings))
 check("the spokes are all in the rim file", sum(len(o.data.polygons) for o in alloy()) >= 0.9 * spokes, (sum(len(o.data.polygons) for o in alloy()), spokes))
 
+
+
+def open_places(corner):
+    """How many rays from outside get past the edge of a tyre, when the rim file is gone as at speed. Only fronts stop them, as in the game."""
+    to_car, points, faces = donor._world(root).inverted_safe(), [], []
+    for o in donor.drawn_meshes(root):
+        if (names.meaning(animation.part_name(animation.part_of(o.parent))) or ("", ""))[:2] in (("tyre", corner), ("alloyrim", corner)):
+            first_point, matrix = len(points), to_car @ donor._world(o)
+            points.extend(matrix @ v.co for v in o.data.vertices)
+            faces.extend([first_point + v for v in face.vertices] for face in o.data.polygons)
+    tree = BVHTree.FromPolygons(points, faces)
+    tyre, outwards = wheels._tyre_points(root)[corner], wheels.CORNERS[corner]
+    middle = (tyre.min(0) + tyre.max(0)) / 2
+    from_hub = (tyre - middle) * (outwards, 1, 1)
+    edge_out, edge_away = wheels._edge(from_hub[:, 0], np.hypot(from_hub[:, 1], from_hub[:, 2]))
+
+    def stopped(begin, way):
+        for _meeting in range(20):
+            place, _normal, _face, _far = tree.ray_cast(begin, way)
+            if place is None:
+                return False
+            if any(normal.dot(way) < 0 for _place, normal, _face, _far in tree.find_nearest_range(place, 2e-5)):
+                return True                     # a front, perhaps with a back at the same place
+            begin = place + way * 5e-5
+        return False
+
+    count = 0
+    for angle in np.arange(36) * np.pi / 18 + 0.02:
+        for lean in (0.3, 0.8, 1.3):                                # from nearly straight to nearly flat
+            for share in (0.995, 0.97, 0.94):
+                aim = np.array([edge_out, share * edge_away * np.cos(angle), share * edge_away * np.sin(angle)])
+                way = np.array([-np.cos(lean), np.sin(lean) * np.cos(angle), np.sin(lean) * np.sin(angle)])
+                count += not stopped(Vector((aim - way) * (outwards, 1, 1) + middle), Vector(way * (outwards, 1, 1)))
+    return count
+
+
 first = [len(o.data.polygons) for o in alloy()]
 bpy.ops.scene.blur_make_wheels(filepath=rim_path)
 made_roots = [o for o in bpy.data.objects if o.get("blur_rims_of") == root.name]
 check("a second click begins with the whole rims again", len(made_roots) == 1 and [len(o.data.polygons) for o in alloy()] == first, first)
+check("the rings of the game are joined to their tyres, as they were", not any("edge of the tyres" in line[1] for line in editing._found["lines"]), left)
+check("nothing is open at speed", not any(open_places(c) for c in wheels.CORNERS), {c: open_places(c) for c in wheels.CORNERS})
+
+# Rings that end too soon, as those of other games do
+for corner, objects in wheels._rims(root).items():
+    low, high = wheels._tyres(root)[corner]
+    one = wheels.Rim(root, objects, (low + high) / 2, wheels.CORNERS[corner])
+    for whole, ring, places in zip(one.meshes, one.rings, one.places):
+        wheels._take_out(whole, [f.index for f in whole.polygons if ring[f.index] and places[list(f.vertices), 0].max() > 0.2 * (high[0] - low[0])])
+bpy.ops.scene.blur_make_wheels(filepath=rim_path)
+check("a ring that ends too soon is joined to its tyre", any("edge of the tyres" in line[1] for line in editing._found["lines"]), [line[1] for line in editing._found["lines"]])
+check("and nothing is open there", not any(open_places(c) for c in wheels.CORNERS), {c: open_places(c) for c in wheels.CORNERS})
+bpy.ops.scene.blur_close_wheels()
+check("the button for the gaps alone finds none", "no gap" in editing._found["lines"][0][1], editing._found["lines"])
+
+# A car whose wheels were divided before, and whose rings end too soon: nobody knows its rims
+for corner, objects in wheels._rims(root).items():
+    low, high = wheels._tyres(root)[corner]
+    for o in objects:
+        places = wheels.Rim(root, [o], (low + high) / 2, wheels.CORNERS[corner]).seen(o, o.data)
+        wheels._take_out(o.data, [f.index for f in o.data.polygons if places[list(f.vertices), 0].max() > 0.2 * (high[0] - low[0])])
+check("with a gap, rays get through", all(open_places(c) for c in wheels.CORNERS), {c: open_places(c) for c in wheels.CORNERS})
+bpy.ops.scene.blur_close_wheels()
+check("the button closes it", "4 of 4" in editing._found["lines"][0][1] and not any(open_places(c) for c in wheels.CORNERS), {c: open_places(c) for c in wheels.CORNERS})
+made_roots = [o for o in bpy.data.objects if o.get("blur_rims_of") == root.name]
 
 bpy.context.view_layer.update()
 beside = [made_roots[0].matrix_world @ v.co for o in alloy() for v in o.data.vertices]

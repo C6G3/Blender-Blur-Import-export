@@ -96,7 +96,7 @@ LIKE_THE_COLOUR = ("g_DamageTexture", "g_sOnTexture", "g_sOffTextureDamage", "g_
 def stand_ins(effect, available):
     """Those of the effects `available` that can take the place of `effect` where it can't be added, the nearest first: the
     same kind of surface ("veh_Neon"), and never one without a colour texture for one that has it. The letters behind it
-    only switch details off (BLUR_MATERIALS.md)."""
+    only switch details off (docs/MATERIALS.md)."""
     def kind(name):
         return "_".join(name.rsplit(".", 1)[0].lower().split("_")[:2])
 

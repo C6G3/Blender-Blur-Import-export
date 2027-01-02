@@ -8,7 +8,9 @@ parts move: keyframes on the empties that stand for them.
 Material Properties > Blur Material picks a Blur effect for any material and
 wires up its texture slots. The Blur tab in the sidebar of the 3D view (N) has all
 of it in one place, with tools for parts, pivots, hinges and collision, and a
-check. It also builds a car of your own on one of the game's (donor.py).
+check. It also builds a car of your own on one of the game's (donor.py), and
+works out the numbers for the camera behind it (camera.py) and for lights in its
+cabin (lamps.py).
 """
 
 import os
@@ -19,7 +21,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper, ImportHelper
 
-from . import animation, donor, editing, exporter, importer, materials
+from . import animation, camera, donor, editing, exporter, importer, lamps, materials
 from .blur import cycle
 from .blur import model as blurmodel
 
@@ -461,9 +463,13 @@ def register():
     bpy.types.TOPBAR_MT_file_import.append(menu_import)
     bpy.types.TOPBAR_MT_file_export.append(menu_export)
     bpy.types.Scene.blur_car = bpy.props.PointerProperty(type=donor.BLUR_PG_car)
+    bpy.types.Object.blur_chase_view = bpy.props.PointerProperty(type=camera.BLUR_PG_chase)
+    bpy.types.Object.blur_cabin_light_view = bpy.props.PointerProperty(type=lamps.BLUR_PG_cabin_light)
 
 
 def unregister():
+    del bpy.types.Object.blur_cabin_light_view
+    del bpy.types.Object.blur_chase_view
     del bpy.types.Scene.blur_car
     bpy.types.TOPBAR_MT_file_export.remove(menu_export)
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)

@@ -1,4 +1,4 @@
-"""Writes BLUR_MATERIALS.md: every Blur material (effect), what it's for and where the game uses it.
+"""Writes docs/MATERIALS.md: every Blur material (effect), what it's for and where the game uses it.
 
     python tools/make_materials_doc.py
 
@@ -25,19 +25,57 @@ which effect, the usual values and textures (scanned from all 1,744 models by
 letter removes the same inputs and vertex data in every family). Descriptions of what an effect
 *looks like* are inferred from where the game uses it.
 
+- [Select the effect for a surface](#select-the-effect-for-a-surface)
 - [How an effect name is built](#how-an-effect-name-is-built)
 - [Inputs](#inputs)
 - [Which effect goes where](#which-effect-goes-where)
+- [Select a different effect](#select-a-different-effect)
+- [How glass works](#how-glass-works)
 - [How lights work](#how-lights-work)
 - [How flares work](#how-flares-work)
 - [How dials and screens work](#how-dials-and-screens-work)
-- [How damage works](#how-damage-works)
+- [Damage in the shaders](#damage-in-the-shaders)
 - [Vertex colors are daylight](#vertex-colors-are-daylight)
+- [Textures](#textures)
 - [Vehicle effects](#vehicle-effects)
 - [World and prop effects](#world-and-prop-effects)
 - [Character effects](#character-effects)
 - [Power-ups and special effects](#power-ups-and-special-effects)
 - [Every effect](#every-effect)
+
+## Select the effect for a surface
+
+Do this in two steps. The surface gives you the family, and the part of the car gives you the letters.
+
+**1. The family**
+
+| Surface | Family | `g_vMtlParameters` 0 and 1 |
+|---|---|---|
+| paint. The player selects its color. | `veh_Paint` | 0.09 and 0.6 |
+| plastic, leather, carbon, metal, each surface with a picture | `veh_Default` | 0.05 and 0.35 for black plastic |
+| chrome, the glass of a mirror | `veh_Default` | 1 and 1 |
+| rubber, cloth, tires | `veh_Matt` | 0 and 0 |
+| rims | `veh_Alloy` | 0.1 and 0.01 |
+| windows, covers of lamps | `veh_Glass` | The data of the car gives them: [How glass works](#how-glass-works) |
+| lamps | `veh_Light` | 0 and 0.02 |
+| dials, displays, number plates | `veh_Neon` | 0 and 0 for a display, 0.194 and 1 for a number plate |
+| nets, and stickers with holes | `veh_Alpha` | |
+
+These two numbers tell the game how much of the sky and the track you see in the surface. Number 0 is for a surface that points to you, and number 1 is for a surface that you
+see from the side. Thus paint has a bright edge. On a dark surface, you can already see 0.02. On a bright surface, you possibly do not see 0.1.
+
+**2. The letters**
+
+| Part of the car | Letters | Examples |
+|---|---|---|
+| bonnet, bumpers, front wings. These panels bend in a crash. In some cars, the boot bends also. | no `c` and no `h` | `veh_Paint_a_b`, `veh_Default_b_f`, `veh_Default_a_b_f` |
+| body, doors, mirrors, and the boot of most cars. They get dents, but they do not bend as one panel. | `c`, but no `h` | `veh_Paint_a_b_c`, `veh_Default_b_c_f`, `veh_Default_a_b_c_f` |
+| cabin, lamps, brakes, tires, exhausts. A crash does not change them. | `c` and `h` | `veh_Default_b_c_f_h`, `veh_Default_a_b_c_f_h`, `veh_Light_c_h` |
+
+- With `a`, the surface has one color. The color is in the numbers 4, 5 and 6 of `g_vMtlParameters`: red, green and blue. Without `a`, it has a picture.
+- Almost all surfaces of the game have the letter `b`: no bump texture.
+- **A small piece on a panel that bends must have the same letters as the panel**, for example a badge on the bonnet. If not, the piece stays in the air when the panel bends.
+- **A picture on the paint**, for example a livery: use `veh_Paint` without the letter `a`. Where the alpha of the picture is 1, you see the picture. Where it is 0, you see the paint.
 
 ## How an effect name is built
 
@@ -52,7 +90,7 @@ combination; models use the ones in [Every effect](#every-effect).
 |---|---|---|
 | `a` | the part's colour texture | `g_MeshTexture` (the part gets a plain colour) |
 | `b` | the bump (normal) map | `g_BumpTexture` |
-| `c` | damage control points: the part doesn't follow the car's control points (whole sections bending, see [How damage works](#how-damage-works)) | vertex texture coordinates 4 (two control point numbers and a blend weight) |
+| `c` | damage control points: the part doesn't follow the car's control points (whole sections bending, see [Damage in the shaders](#damage-in-the-shaders)) | vertex texture coordinates 4 (two control point numbers and a blend weight) |
 | `d` | (glass) the dent / crack normal map | `g_DentTexture` |
 | `f` | scratches | `g_ScratchTexture` |
 | `g` | (neon) the damaged texture | `g_DamageTexture` |
@@ -81,7 +119,7 @@ many slots):
 |---|---|
 | `g_MeshTexture` | Car part colour texture (badges, interior, grilles, lights, tyres…); its alpha is the transparency on Alpha / Glass parts |
 | `g_BumpTexture` | Car normal map (`*_nrm`, `bump`) |
-| `g_DentTexture` | Damage normal map faded in as the part is hit: `paintdent` on paint, `smashedglass_nrm` (cracks) on glass. All cars share these two; the add-on puts them into empty slots if they are in the scene |
+| `g_DentTexture` | Damage normal map faded in as the part is hit: `paintdent` on paint, `smashedglass_nrm` (cracks) on glass. All cars share these two |
 | `g_ScratchTexture` | Scratch mask: where damage scrapes the paint off to the undercoat / scuff colour; `smashedglass` (the shattered pattern) on glass. `DefaultColour` = no scratches |
 | `g_DamageTexture` | Neon: the texture shown once the part is damaged |
 | `g_sOffTexture`, `g_sOnTexture` | Lights: the lamp unlit and lit — usually one texture holding both, see [How lights work](#how-lights-work) |
@@ -137,6 +175,41 @@ Effects of one kind can take each other's place; the add-on adds one that the mo
 What the game itself puts into a slot that has no picture (`DefaultColour`): white for `g_tAlbedo`, `g_tLightmap` and
 `g_ScratchTexture`, black (nothing) for `g_tMaterial`, `g_tNeon` and `g_2L_tTexture`, a flat normal map for `g_tNormal`.
 
+## Select a different effect
+
+When the model does not have an effect, the export adds it.
+
+- **A material can be on more than one part**, for example the tread of the four tires. If you change it, all these parts change. To change only one part, click the number at the right of the
+  name of the material first. This makes a copy.
+- **Your pictures stay.** If the new effect has a texture for the color, it uses the picture that the material already has. This is also correct for a material from a different program or
+  game. If the new effect has no texture for the color, the material keeps the picture, and the next effect with such a texture uses it.
+- **Textures that all cars share** go into empty fields: the dents of paint (`paintdent`) and the cracks in glass (`smashedglass`, `smashedglass_nrm`). This occurs only if the texture is
+  in the scene. The scratches of paint are different for each car, thus this field stays empty.
+- **If you keep a field empty**, the export uses what the game uses there: gray for a color, flat for a bump texture, no shine, and no glow.
+- **A part that had no picture before**, for example paint, has no good UV map. The picture is then not clear. Click *UV ▸ Unwrap*.
+- **An effect without the letter `c`** must know how the panel bends in a crash. On a part that did not bend before, the export uses the same effect with the letter `c`, and tells you.
+- **What the game changes by itself** in an effect, for example a power-up that pulsates, does not move on a part that did not have this effect before.
+
+## How glass works
+
+- **Use a glass effect only for windows and for the covers of lamps.** These are the parts `e_Window_…`, `e_HeadLightCover_…`, `e_FogLightCover_…` and `e_RearLightCover_…`. For clear
+  plastic on a different part, use `veh_Alpha`.
+- **The glass is a part by itself.** If the glass of a lamp is in the same part as the lamp, you do not see the lamp.
+- **Use only one layer.** Many models have an inner side and an outer side for each window. Two layers are two times as dark. Delete the inner side.
+- **The alpha of the picture is the quantity of the color:** 1 is fully solid, and 0 is clear glass. A picture without alpha makes a black window.
+- **A mirror is not glass.** Use `veh_Default` with a dark color and the numbers 1 and 1.
+
+**The tint does not come from the model.** It is in the data of the car, one time for each type of glass. In an add-on, this is the file `<car> look.bin`, and 26Viewer changes it:
+
+| Type | `minAlpha`, from the front | `maxAlpha`, from the side | `minReflectivity`, `maxReflectivity` |
+|---|---|---|---|
+| `Window` | 0.3 | 0.8 | 0.35, 0.85 |
+| `WindowInterior` | 0.3 | 1 | 0.25, 0.75 |
+| `HeadLightCover` | 0.1 | 0.75 | 0.05, 0.25 |
+| `FogLightCover`, `RearLightCover` | 0.3 | 1 | 0.1, 0.5 |
+
+These are the values of the game. 0 is clear, and 1 is solid. If a lamp looks gray from the side, its cover is too dark: try `minAlpha` 0.02 and `maxAlpha` 0.15.
+
 ## How lights work
 
 Read from the compiled `veh_Light_c_h` shader and the game's lamp parts.
@@ -162,25 +235,18 @@ Read from the compiled `veh_Light_c_h` shader and the game's lamp parts.
   `g_vDamageSettings`.
 - A lit lamp ignores the scene's lighting (it shows at full brightness); an unlit one is
   shaded like any other part.
-- **Which lamp lights up is decided by its element's name.** Keep the names when you edit; a new
-  lamp needs one of them and the `veh_Light` effect. The game switches all lamps with the same
-  word at the same time (read from Blur.exe):
-
-  | Name | It is on |
-  |---|---|
-  | `e_HeadLight_…` | with the low beam |
-  | `e_FogLight_…` | with the high beam |
-  | `e_RearLight_…` | with the tail lights |
-  | `e_BrakeLight_…` | when the driver brakes |
-  | `e_RearAndBrakeLight_…` | with the tail lights, and two times as bright when the driver brakes |
-  | `e_ReverseLight_…` | in the reverse gear |
-  | `e_RunningLight_…`, `e_SignalLight_…` | never: the game does not switch these |
-
-  The plugin [BlurAddOns](https://github.com/C6G3/BlurAddOns) lets `e_SignalLight_…` blink as indicators. It also finds lamps with a number, for example `e_HeadLight_Left_1`:
-  [Indicators, lights, horn and siren](https://github.com/C6G3/BlurAddOns/blob/main/docs/LIGHTS-AND-SIREN.md).
-
+- **Each lamp uses these four UV maps, also a lamp of the plugin BlurAddOns**, for example `e_Siren_1` or `e_HazardButton`.
+- **The name of the part decides when a lamp is on.** Keep the names when you change a model. A new lamp must have one of them, and an effect of the family `veh_Light`. The game switches all
+  lamps with the same word at the same time: [The names of the lamps](PARTS.md#names-of-the-game).
 - In Blender, move a lamp's `UV On / Dents` together with its `UVMap`, or the glow lands in
   the wrong place.
+- **Make one part for each lamp that has its own function or its own flare.** A headlight with four lamps can use the names `e_HeadLight_Left`, `e_HeadLight_FrontLeft`, `e_HeadLight_TopLeft` and
+  `e_HeadLight_BottomLeft`. The game puts one flare into the middle of each part.
+- **Keep the housing out of the lamp**, and make it matt: 0 and 0.02 in `g_vMtlParameters` 0 and 1. A housing that shows the sky makes the lamp gray.
+- **The glass in front of a lamp is a different part**, for example `e_HeadLightCover_Left`. See [How glass works](#how-glass-works).
+- **A lamp in the game is brighter than its picture.** Thus red becomes orange easily. `#FF2018` is red in the game, and `#FF4A1C` is orange.
+- **A fast car makes a red line of light in the air behind each rear lamp**, from approximately 60 mph. The line starts in the middle of the lamp, and it is as wide as the lamp. Thus divide a
+  light strip across the full car into a left lamp and a right lamp.
 
 ## How flares work
 
@@ -212,7 +278,7 @@ thin line, small spots. A headlight has seven layers, a tail light has two. Each
 | Field | What it does |
 |---|---|
 | `effect` | the look of the layer: its texture, and how it becomes weaker with the angle and the distance |
-| `size` | the width and the height |
+| `size` | the width and the height. The flare has the same dimensions on the screen at each distance. |
 | `intensity` | the brightness |
 | `textureId` | the number of the picture, when the texture has more than one (`flares_red_01` has three, from 0 to 2) |
 
@@ -229,6 +295,13 @@ Good to know:
 - **More lamps mean more flares.** Four lamps near each other with the flare `Headlight_New` make a much brighter glow than
   one. Make `size` and `intensity` smaller for such a car.
 - A flare can have a different color than its lamp. Look at both when you change the color of a lamp.
+- **Some lamps have no flare.** The table has no line for `e_RunningLight_…` and for `e_SignalLight_…`, and the game does not know names such as `e_HighBeam_…`.
+  The plugin BlurAddOns can give a flare to these lamps also:
+  [Flares and cookies](https://github.com/C6G3/BlurAddOns/blob/main/docs/LIGHTS-AND-SIREN.md#flares-and-cookies).
+- **A flare does not put light on the road.** For that, each car has one different light in front of it. It goes on and off with the
+  headlights, and it is the same for all cars. If you change a flare or remove it, the light on the road stays the same.
+- **The number of flares has a limit.** All cars of a race together can have a maximum of 512. A race with 20 cars of the game uses
+  approximately 120.
 - **The `LightFlare` effects in this list are something else.** They are materials for props, such as the lamps of an
   emergency vehicle. You can use them in Blender: [Every effect](#every-effect).
 
@@ -251,7 +324,9 @@ Read from the compiled `veh_Neon` shader and the game's own cars, and tried in t
   and displays of a car one of their own, with a name that no other car uses. The game's cars
   often have window prints and stickers on the same one.
 
-## How damage works
+## Damage in the shaders
+
+What your car must have for each type of damage is in [How damage works](DAMAGE.md). This section tells you how the game draws it.
 
 Read from the compiled car shaders (`veh_Paint_a_b_c`, `veh_Default_b_f`…). The game bends a
 car as it draws it, in the vertex shader; the model holds what each vertex needs:
@@ -290,8 +365,19 @@ this. We measured these values on the cars of the game:
 | blue | how much of the sky the point sees | 0 is fully dark, and 0.42 is a surface in the open |
 | alpha | the direction of the light, left or right | 0.5 is neutral. A larger value is more from the left. |
 
-Click *Bake Light* in the **Blur** tab to calculate them: [Bake Light](docs/MY-CAR.md#bake-light). Do not keep the vertex colors of a different game. They have a
+Click *Bake Light* in the **Blur** tab to calculate them: [The light](GO-KART.md#the-light). A mesh without these colors gets a moderate value in the export. Do not keep the vertex colors of a different game. They have a
 different meaning, and the car then has incorrect light.
+
+
+## Textures
+
+| Subject | What you must know |
+|---|---|
+| Dimensions | Each side must be 256, 512, 1024 or 2048 pixels. The cars of the game have a maximum of 1024. 2048 is also possible. |
+| Alpha | Its meaning is different for each family. Paint: the quantity of the picture. Glass: how solid it is. `veh_Alpha`: what you see, and what is a hole. `veh_Neon`: how much it glows. `veh_Light`: what glows. |
+| File format | The add-on compresses a picture without alpha to DXT1, and a picture with alpha to DXT5. DXT5 is two times as large. |
+| Pictures that repeat | A UV map can go past the edge of the picture. The picture then starts again. Use this for carbon, leather and nets. |
+| Stickers and letters | If a sticker is a mesh by itself, move it approximately 2 mm away from the surface below it. If it is nearer, the two surfaces flicker. |
 """
 
 FAMILIES = [
@@ -413,9 +499,9 @@ def main():
             out.append(f"\nAlso a pass with {', '.join('`' + i['name'] + '`' for i in p['inputs'])} "
                        "(set by the game).")
         out.append("")
-    with open(os.path.join(ROOT, "BLUR_MATERIALS.md"), "w", encoding="utf-8", newline="\n") as fh:
+    with open(os.path.join(ROOT, "docs", "MATERIALS.md"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(out))
-    print("wrote BLUR_MATERIALS.md,", len(effects), "effects")
+    print("wrote docs/MATERIALS.md,", len(effects), "effects")
 
 
 if __name__ == "__main__":

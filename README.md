@@ -1,62 +1,70 @@
 # Blur Model Tools for Blender
 
-Cars, machines, props and people of **Blur** (Bizarre Creations, 2010, PC) in Blender: open a `.model` of the game, change it, let
-its parts move, and write it all back as files of the game.
+This add-on opens the 3D models of **Blur** (Bizarre Creations, 2010, PC) in Blender: cars, machines, objects and persons. You can change a model, make its parts move, and save it as a file of
+the game.
 
 ![The oil pump beside a track of the game, with its own animation, in Blender](docs/images/pump.gif)
 
+## Documents
+
+| Document | What it tells you |
+| --- | --- |
+| [Make your own car](docs/GO-KART.md) | How you put your own car into Blur, step by step, with pictures. The example is a go-kart from a different game. |
+| [Parts](docs/PARTS.md) | The names of all parts, and what the game does with each of them. Pivots, collision shapes, exhausts. |
+| [Materials](docs/MATERIALS.md) | Which effect is correct for which surface. Paint, glass, lamps, flares, displays, textures, and a list of all effects. |
+| [Damage](docs/DAMAGE.md) | What a crash does to a car, and what your car must have for it: bumpers that hang loose, panels that bend, glass that breaks. |
+| [Animations](docs/ANIMATIONS.md) | How you make doors, roofs and machines move. |
+| [What goes in and out](docs/DETAILS.md) | What the import reads, what the check finds, and what the export writes. |
+| [How it is built](docs/DEVELOPMENT.md) | For programmers: the files of the add-on and its tests. |
+
 ## What it does
 
-- **Models** (`.model`), in and out: every part in its place, with its materials, textures, levels of detail, shadow and what it
-  collides with. What you see in Blender is what gets written. A model you haven't touched comes out byte for byte the same.
-- **Animations** (`.cycle`), in and out: put one of the game's onto a model and play it, or let parts move yourself. Doors, roofs,
-  lids, the arm of a machine. **[How to make an animation](docs/ANIMATIONS.md)**
-- **The game's materials**: its effects in a list, each with its own textures and values. Give a part any that goes with the model, also one
-  that the model didn't have. **[What each of them does](BLUR_MATERIALS.md)**
-- **Your own car**: select a car of the game as the donor, and select your meshes. Four buttons add the missing parts, the wheels, the collision with the
-  shadow, and the daylight. **[How to make one](docs/MY-CAR.md)**, and **[a full example with pictures](docs/GO-KART.md)**
-- **New parts**, with names, pivots and collision of their own. **[How to make one](docs/PARTS.md)**
-- **A check** that tells you what would go wrong before you export.
+- **Models** (`.model`), import and export. You get each part at its position, with its materials, textures, levels of detail, shadow and collision shapes. The export writes what you see in
+  Blender. A model that you do not change is the same file again, byte for byte.
+- **Animations** (`.cycle`), import and export. Play an animation of the game, or make a new one: doors, roofs, lids, the arm of a machine.
+- **The materials of the game.** You select an effect from a list. Each effect has its own textures and values. You can also use an effect that the model did not have before.
+- **Your own car.** You make the meshes. The buttons add the missing parts, the wheels, the collision shapes, the shadow and the daylight.
+- **New parts**, with their own names, pivots and collision shapes.
+- **The chase camera.** You set the camera behind the car in Blender, and get its numbers for the game.
+- **Lights in the cabin**, for the plugin [BlurAddOns](https://github.com/C6G3/BlurAddOns). The game does not have them. You put a light into the cabin in Blender, and get the lines for
+  `BlurAddOns.json`.
+- **A check** before the export. It tells you about errors in your model.
 
 ![A door that opens, in Blender](docs/images/door.png)
 
 ## Install
 
-1. Download `blur_model_tools-….zip` from **[Releases](https://github.com/C6G3/Blur-Model-Tools/releases/latest)**. Don't
-   unpack it.
-2. Drag it into the window of Blender, and say *OK*. Or: *Edit ▸ Preferences ▸ Get Extensions ▸ ⌄ ▸ Install from Disk…*
+Blender 5.0 or newer is necessary.
 
-An update goes the same way. You need Blender 5.0 or newer.
+1. Download `blur_model_tools-….zip` from **[Releases](https://github.com/C6G3/Blur-Model-Tools/releases/latest)**. Do not unzip it.
+2. Drag the file into the window of Blender, and click **OK**. You can also click *Edit ▸ Preferences ▸ Get Extensions ▸ ⌄ ▸ Install from Disk…*.
 
-The game keeps its files in archives. [26Viewer](https://github.com/C6G3/26Viewer) takes them out (*Extract*) and puts changed ones back
-(*Replace*).
+Do the same steps to install a newer version.
+
+The game keeps its files in archives. [26Viewer](https://github.com/C6G3/26Viewer) gets files out of them (*Extract*), and puts changed files into them (*Replace*).
 
 ## Where to find it
 
-| In Blender | |
+| In Blender | What is there |
 | --- | --- |
-| **3D view ▸ N ▸ Blur** | everything in one place: import, check and export, your own car on a donor, parts, pivots, hinges, collision, effects |
-| **File ▸ Import ▸ Blur Model (.model)** | a model, with its parts, materials and textures |
-| **File ▸ Import ▸ Blur Animation (.cycle)** | an animation, onto the model that is there |
-| **File ▸ Export ▸ Blur Model (.model)** | the model with your changes, as a new file |
-| **File ▸ Export ▸ Blur Animation (.cycle)** | how the parts of the model move |
+| **3D view ▸ N ▸ Blur** | all functions in one tab: import, check and export, your own car on a donor, the chase camera, lights in the cabin, parts, pivots, hinges, collision, effects |
+| **File ▸ Import ▸ Blur Model (.model)** | opens a model with its parts, materials and textures |
+| **File ▸ Import ▸ Blur Animation (.cycle)** | puts an animation onto the model in the scene |
+| **File ▸ Export ▸ Blur Model (.model)** | saves the model with your changes as a new file |
+| **File ▸ Export ▸ Blur Animation (.cycle)** | saves how the parts of the model move |
 | **Material Properties ▸ Blur Material** | the effect of a material, its textures and its values |
 
-The parts are the empties in the Outliner. They are called as in the game: `e_door_left`, `e_bonnet`, `e_wheel_frontleft`. The meshes
-hang on them.
+The parts are the empties in the Outliner. They have the names of the game, for example `e_door_left`, `e_bonnet` and `e_wheel_frontleft`. The meshes are below them.
 
 ## Good to know
 
-- [What an export writes, and what it doesn't yet](docs/DETAILS.md).
-- Blender shows a model nearly as the game does, not exactly. The paint of a car is chosen in the game; its colour in Blender is only to
-  look at.
-- People come with their weights (vertex groups), but without a skeleton so far, so the animations of people can't be put on them.
-- Export to a new file and keep the original. Look at the result in the game before you share it.
-- Something is wrong? [Write it down here](https://github.com/C6G3/Blur-Model-Tools/issues).
+- Blender shows a model almost as the game does, but not fully. The player selects the paint of a car in the game. Its color in Blender is only for you.
+- Persons have their weights (vertex groups), but not their skeleton. Thus you cannot use the animations of persons.
+- Export to a new file, and keep the file of the game. Look at the result in the game before you give it to other persons.
+- If you find an error, [write to us](https://github.com/C6G3/Blur-Model-Tools/issues).
 
-What is known about the files comes from [26Viewer](https://github.com/C6G3/26Viewer). How the add-on is built and tried:
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+What we know about the files comes from [26Viewer](https://github.com/C6G3/26Viewer).
 
 ## License
 
-[MIT](LICENSE). Blur belongs to Activision. There are no files of the game in here.
+[MIT](LICENSE). Blur belongs to Activision. This project does not contain files of the game.

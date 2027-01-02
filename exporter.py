@@ -39,7 +39,8 @@ compressed to DXT1/DXT5 with mipmaps, and added to the model's texture table.
 
 Collision: convex hulls edited, moved or deleted in Blender and moved bodies
 are written into the Coll chunk ("blur_shape" on each collision object says
-which shape it is); other collision edits are listed as not written.
+which shape it is); other collision edits are listed as not written. A body hangs
+on its part, so what moves the part moves both.
 """
 
 import dataclasses
@@ -57,6 +58,7 @@ from .blur import chunks, collision, dds, parts, scene, textures, tree
 from .blur import model as blurmodel
 from .blur import names as part_names
 from .importer import model_root
+from .importer import world as _world
 
 
 class ExportError(Exception):
@@ -87,17 +89,6 @@ def _parent_element(obj, root):
             return number_of(o)
         o = o.parent
     return None
-
-
-def _world(obj, resting=None):
-    """The object's placement from its parent chain, with animated parts (`resting`, from
-    animation.at_beginning) where the file has them. (matrix_world isn't kept up to date for
-    objects in excluded collections, such as the hidden detail levels.)"""
-    if resting and obj in resting:
-        parent, place = resting[obj]
-        return _world(parent, resting) @ place
-    m = obj.matrix_parent_inverse @ obj.matrix_basis
-    return _world(obj.parent, resting) @ m if obj.parent is not None else m
 
 
 # While a model is exported whose list of parts changes: the new number of each part, {number in the file: new one}, and
@@ -805,8 +796,7 @@ def _export_model(context, root, source, out_path, resting):
             _apply_materials(sd, {part.key: part}, {part.key: (mat, where, 0)}, model_path, notes, new_textures, new=True)
         parts.fill_empty(sd.scene)      # last: the game stops at a buffer with nothing in it
         out = chunks.replace_payload(data, sd.path, scene.write(sd.scene))
-        coll_payload, coll_summary = _export_collision(
-            data, root, objects, depsgraph, notes, lambda obj, n: _element_space(obj, root, empties, n, placed, resting))
+        coll_payload, coll_summary = _export_collision(data, root, objects, depsgraph, notes, resting)
         if coll_payload is not None:
             out = chunks.replace_payload(out, chunks.find_path(chunks.parse(out), "Coll"), coll_payload)
         # the boxes around the parts that draw or hold something else now
@@ -923,9 +913,9 @@ def _measured(obj, depsgraph, kind, to_body):
     return size, rotation, [m[k][3] for k in range(3)], None, None, corners[faces]
 
 
-def _export_collision(data, root, objects, depsgraph, notes, to_element):
+def _export_collision(data, root, objects, depsgraph, notes, resting):
     """(the Coll chunk's new payload or None, summary) for the collision edits in Blender: shapes edited, moved, deleted or
-    added, bodies moved. `to_element`(object, number of a part): from the object's space to the part's."""
+    added, bodies moved. `resting`: see _world()."""
     path = chunks.find_path(chunks.parse(data), "Coll")
     if not path:
         return None, ""
@@ -939,6 +929,7 @@ def _export_collision(data, root, objects, depsgraph, notes, to_element):
     start, end = c.payload_offset, c.offset + c.size
     stream = collision.read(data, start, end)
     elements = blurmodel.read_elements(data, chunks.parse(data))
+    tags = {e.tag for e in elements}
     version = struct.unpack_from("<I", data, start + 4)[0]
     car = any(e.lower().startswith("veh_") for e in str(root.get("blur_effects", "")).split(";"))
     shapes = {}
@@ -948,9 +939,32 @@ def _export_collision(data, root, objects, depsgraph, notes, to_element):
             shapes[f"{i}.{j}"] = (child, o)
     present = {str(o["blur_shape"]): o for o in in_blender if "blur_shape" in o}
     changes, edited, moved, gone, fitted = [], 0, 0, {}, []
+    # of bodies that change, by id(): their object, their centre of mass from now on, where their space is then, and what a
+    # turn of the body does to the shapes in it
+    holder = {id(o): present.get(str(i)) for i, o in enumerate(stream)}
+    centres, spaces, turned = {}, {}, {}
 
     def put(at, fmt, *values):
         changes.append((at, at + struct.calcsize(fmt), struct.pack(fmt, *values)))
+
+    def in_model(obj):
+        return _world(root).inverted_safe() @ _world(obj, resting)
+
+    def centre_of(body):
+        return centres.get(id(body), np.array(body["centre"]))
+
+    def space_of(body):
+        """Where the space of a body is in the model: it begins at its centre of mass."""
+        return spaces.get(id(body)) or importer._placement(body["rotation"], np.array(body["position"]) + body["centre"])
+
+    def place_of(obj, body, orig):
+        """Where a shape is in the space of its body, or a body in the model. What hangs on nothing any more stays."""
+        own = obj.matrix_parent_inverse @ obj.matrix_basis
+        if body is None:
+            return orig if obj.parent is None else own if obj.parent == root else in_model(obj)
+        if obj.parent is None or obj.parent == holder[id(body)]:
+            return turned[id(body)] @ own if id(body) in turned else own
+        return space_of(body).inverted_safe() @ in_model(obj)
 
     for sid in str(root["blur_shapes"]).split(";"):
         if sid not in shapes:
@@ -961,12 +975,12 @@ def _export_collision(data, root, objects, depsgraph, notes, to_element):
         if obj is None:
             if body is not None and body["type"] == 7 and (version >= 7 or len(body["shapes"]) > 1):
                 gone.setdefault(id(body), [body, []])[1].append(shape)
-            else:
+            elif kind != "body":            # (of a body that isn't there any more its shapes say what becomes of it)
                 notes.append(f"collision object {sid} ({kind}): deleting a whole collision object "
                              "isn't supported (delete the shapes inside it), kept")
             continue
-        local = obj.matrix_parent_inverse @ obj.matrix_basis
-        orig = _matrix(obj["blur_matrix"]) if "blur_matrix" in obj else local
+        orig = _matrix(obj["blur_matrix"]) if "blur_matrix" in obj else obj.matrix_parent_inverse @ obj.matrix_basis
+        local = place_of(obj, body, orig)
         if obj.get("blur_copy"):
             if not _close(local, orig):
                 notes.append(f"{obj.name}: a placed copy of a shared collision shape, edits not written")
@@ -988,8 +1002,8 @@ def _export_collision(data, root, objects, depsgraph, notes, to_element):
             if obj.get("blur_fitted") and body is not None:
                 # another part altogether, which can come off: it has to turn about its own middle
                 middle, turning = collision.weight(np.array(verts)[np.array(tris)])
-                verts, turned = [tuple(np.array(v) - middle) for v in verts], np.reshape(shape["rotation"], (3, 3))
-                fitted.append((shape, body, middle @ turned + shape["position"], turned.T @ turning @ turned))
+                verts, rows = [tuple(np.array(v) - middle) for v in verts], np.reshape(shape["rotation"], (3, 3))
+                fitted.append((shape, body, middle @ rows + shape["position"], rows.T @ turning @ rows))
             changes.append((shape["_hull"], shape["_hull_end"], collision.hull_bytes(verts, tris)))
             put(shape["_at"] + collision.AT_MARGIN, "<2f", *collision.margins("hull", None, verts))
             edited += 1
@@ -1012,10 +1026,17 @@ def _export_collision(data, root, objects, depsgraph, notes, to_element):
             else:
                 put(shape["_place"], "<12f", *[position[k] - shape["centre"][k] for k in range(3)], *rotation)
             edited += 1
-        elif body is None and not _close(local, orig):
+        elif body is None and not _close(local, orig, 1e-5 + 1e-6 * max(map(abs, orig.translation))):
             # a top-level object moved: its placement (its space starts at position + centre)
             m = importer.SWAP @ local @ importer.SWAP
             loc, rot, scale = m.decompose()
+            if kind == "body" and shape["handle"] in tags:
+                # the body of a part stands where the part does, in every model. So its middle goes there, and its shapes turn
+                centres[id(shape)] = np.array(loc) - shape["position"]
+                spaces[id(shape)] = importer._placement(shape["rotation"], loc)
+                turned[id(shape)] = spaces[id(shape)].inverted_safe() @ local
+                moved += 1
+                continue
             if any(abs(x - 1.0) > 1e-4 for x in scale):
                 notes.append(f"{obj.name}: collision objects can't be scaled, only the move and turn are written")
             r = rot.to_matrix()
@@ -1026,19 +1047,18 @@ def _export_collision(data, root, objects, depsgraph, notes, to_element):
         elif obj.type == "MESH":
             if not _close(local, orig) or len(obj.data.vertices) != len(_shape_points(shape) or []):
                 notes.append(f"{obj.name}: editing {kind} collision shapes isn't supported yet, kept")
-        elif not _close(local, orig):
+        elif body is not None and not _close(local, orig):
             notes.append(f"{obj.name}: moving {kind} collision shapes isn't supported yet, kept")
 
     for shape, body, middle, turning in fitted:
-        put(body["_at"] + collision.AT_CENTRE, "<3f",
-            *(np.array(body["centre"]) + middle @ np.reshape(body["rotation"], (3, 3))))
+        centres[id(body)] = centre_of(body) + middle @ np.reshape(body["rotation"], (3, 3))
         put(body["_end"] - 36, "<9f", *np.ravel(turning))
         put(shape["_place"] + 36, "<3f", 0, 0, 0)
         for other in body["shapes"]:
             if other is not shape and other not in gone.get(id(body), (None, []))[1]:
                 put(other["_place"] + 36, "<3f", *(np.array(other["position"]) - middle))
 
-    # shapes added in Blender: each goes into the body that it hangs under
+    # shapes added in Blender: each goes into the body of the part that it hangs under
     news = {}
     for obj in in_blender:
         if "blur_shape" in obj or obj.type != "MESH" or obj["blur_collision"] not in collision.KINDS:
@@ -1059,11 +1079,7 @@ def _export_collision(data, root, objects, depsgraph, notes, to_element):
             continue
         try:
             kind = obj["blur_collision"]
-            if is_part(above):          # a body's space begins at the middle of its weight
-                x, y, z = body["centre"]
-                to_body = Matrix.Translation((-x, -z, -y)) @ to_element(obj, number_of(above))
-            else:
-                to_body = _world(above).inverted_safe() @ _world(obj)
+            to_body = space_of(body).inverted_safe() @ in_model(obj)
             for _shape, other, middle, _turning in fitted:
                 if other is body:
                     to_body = Matrix.Translation((-middle[0], -middle[2], -middle[1])) @ to_body
@@ -1105,8 +1121,7 @@ def _export_collision(data, root, objects, depsgraph, notes, to_element):
         if not solid:
             # nothing was solid of it: its weight goes into the middle of what is new
             middle, turning = collision.weight(np.concatenate([made[5] for _k, made, _s in more]))
-            put(body["_at"] + collision.AT_CENTRE, "<3f",
-                *(np.array(body["centre"]) + middle @ np.reshape(body["rotation"], (3, 3))))
+            centres[id(body)] = centre_of(body) + middle @ np.reshape(body["rotation"], (3, 3))
             put(body["_end"] - 36, "<9f", *np.ravel(turning))
             for s in left:
                 put(s["_place"] + 36, "<3f", *(np.array(s["position"]) - middle))
@@ -1128,6 +1143,9 @@ def _export_collision(data, root, objects, depsgraph, notes, to_element):
         changes.append((first, first, block))
         put(body["_at"] + collision.AT_FLAGS, "<I", body["flags"] or flags)
         put(body["_count"] + 4, "<I", handle)
+    for body in stream:
+        if id(body) in centres:
+            put(body["_at"] + collision.AT_CENTRE, "<3f", *centres[id(body)])
     if not changes:
         return None, ""
     bits = [f"{edited} shape(s) changed" if edited else "", f"{moved} object(s) moved" if moved else "",

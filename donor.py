@@ -26,6 +26,9 @@ from .blur import model as blurmodel
 AROUND = {"m_collisionmesh", "e_carcollider", "e_objectcollider"}   # the shapes around the whole car
 STRUCTURE = {"e_exterior", "defaultelement"}        # what never comes off, and is solid in a few cars
 CORNERS = ("frontleft", "frontright", "backleft", "backright")
+# What comes off in a crash. Nearly all of these are solid in the cars of the game, so they are in a car of one's own as well, whether
+# the donor has such a part or not
+COMES_OFF = {"bumper", "bonnet", "boot", "door", "wing", "mirror", "licenseplate"}
 ABOVE_THE_HUBS = 0.03       # metres; the body's shape begins here, the road isn't its business
 LOOSE = 0.10                # metres; a mesh this far from everything that it hangs with hangs in the air
 SMALLEST_GAP = 0.03         # metres; another panel has to be this near to be the better one
@@ -387,7 +390,7 @@ def _align(shape, taken, donor):
     goal = Matrix.Translation(middle) @ turn @ Matrix.Translation(-Vector((0, *theirs.mean(0)[1:])))
     now = _world(root)
     if (goal.translation - now.translation).length > 0.002 or max(abs(a - b) for x, y in zip(goal, now) for a, b in zip(x, y)) > 0.002:
-        below = {child: _world(child) for child in root.children}
+        below = {child: _world(child) for child in root.children if "blur_chase" not in child and "blur_cabin_light" not in child}    # (they go along)
         root.matrix_parent_inverse.identity()
         _put(root, goal)
         for child, where in below.items():
@@ -594,8 +597,8 @@ def _add(root, coll, donor, number, taken, own):
 # ---- Generate Collision ----------------------------------------------------------------------------
 
 def generate(context, coll, donor_coll=None):
-    """Closed shapes for every part that is solid in the donor, and those around the whole car; and the outline that throws the
-    shadow. Returns lines that say what was done."""
+    """Closed shapes for every part that is solid in the donor or comes off, and those around the whole car; and the outline that
+    throws the shadow. Returns lines that say what was done."""
     root = root_in(coll)
     donor_root = root_in(donor_coll) or root
     if root is None:
@@ -606,17 +609,12 @@ def generate(context, coll, donor_coll=None):
     own = "blur_donor" in root
     if own:
         file, shape, taken = refresh(context, root)
-        if not str(root.get("blur_shapes", "")):
-            made, _notes = importer.import_collision(file.data, file.elements, root.name, coll, root)
-            if made is None:
-                raise DonorError("the donor has no collision")
-            importer._exclude(context, made)
+        _bring_shapes(context, root, coll, file)
         moved = _place_wheels(shape, taken, file)
     else:
-        if "blur_shapes" not in root:
-            raise DonorError("Import your car with its collision first (Collision, in the import window)")
-        file, shape, moved = read(root["blur_model"]), Shape(context, root), {}
-        taken = parts_of(root)[0]
+        file, moved = read(root["blur_model"]), {}
+        _bring_shapes(context, root, coll, file)
+        shape, taken = Shape(context, root), parts_of(root)[0]
     everything = shape.points(shape.meshes)
     if not len(everything):
         raise DonorError(f"{coll.name} has no meshes")
@@ -627,7 +625,8 @@ def generate(context, coll, donor_coll=None):
 
     def is_solid(obj):
         name = animation.part_name(obj).lower()
-        return name in solid_names or names.meaning(name) in meanings
+        kind = names.meaning(name)
+        return name in solid_names or kind in meanings or "blur_new" in obj and kind is not None and kind[0] in COMES_OFF and kind[1] != "centre"
 
     # what has a shape of its own doesn't count to the part it hangs on, and a mirror never does: it breaks off
     stop = {o for o in empties if is_solid(o) or (names.meaning(animation.part_name(o)) or ("",))[0] == "mirror"}
@@ -657,12 +656,13 @@ def generate(context, coll, donor_coll=None):
     for number, found in bodies.items():
         part = taken.get(number)
         body = found[0].parent
-        if number in moved and body is not None and body is not root:
-            # the body of a wheel goes along with it
+        if part is not None and body.parent != part:
+            _hang(body, part)
+        if number in moved:                 # the body of a wheel goes along with it
             place = Matrix.Translation(moved[number]) @ exporter._matrix(body.get("blur_stock", body["blur_matrix"]))
             body["blur_stock"] = body.get("blur_stock", body["blur_matrix"])
             body["blur_matrix"] = [x for row in place for x in row]
-            body.matrix_basis = place
+        _put(body, _world(root) @ exporter._matrix(body["blur_matrix"]))
         stock = _stock(found[0], file)
         name = file.elements[number].name
         if name.lower() in STRUCTURE:           # often several: they keep their places in the car
@@ -685,22 +685,23 @@ def generate(context, coll, donor_coll=None):
             found[0]["blur_fitted"] = True
         for more in found[1:]:
             bpy.data.objects.remove(more)
-    if not own:             # parts of an imported car that are solid only in the donor
-        for part in empties:
-            name = animation.part_name(part)
-            if not is_solid(part) or part.get("blur_element", -1) in bodies or name.lower() in AROUND | STRUCTURE \
-                    or (names.meaning(name) or ("",))[0] in ("wheel", "tyre"):
-                continue
-            for old in [o for o in part.children if o.get("blur_fitted")]:
-                bpy.data.objects.remove(old)
-            try:
-                made = goal(-1, part, None)
-            except ValueError:
-                made = None
-            if made is not None:
-                _new_hull(root, part, *made[:2])
-                count += 1
-                off.append((made[2], name))
+    # parts that the file hasn't got, or has nothing solid for
+    home = next((found[0].users_collection[0] for found in bodies.values()), coll)
+    for part in empties:
+        name = animation.part_name(part)
+        if not is_solid(part) or part.get("blur_element", -1) in bodies or name.lower() in AROUND | STRUCTURE \
+                or (names.meaning(name) or ("",))[0] in ("wheel", "tyre"):
+            continue
+        for old in [o for o in part.children if o.get("blur_fitted")]:
+            bpy.data.objects.remove(old)
+        try:
+            made = goal(-1, part, None)
+        except ValueError:
+            made = None
+        if made is not None:
+            _new_hull(root, part, home, *made[:2])
+            count += 1
+            off.append((made[2], name))
     shadows = _shadows(root, coll, file, everything, own, context)
     worst = max(off, default=(0.0, ""))
     said = [f"{count} collision shapes" + (" and the shadow" if shadows else "") + f" made. Largest distance to the car: {worst[0] * 100:.1f} cm"
@@ -734,6 +735,37 @@ def _state(shape):
     """A few numbers that change when the car's meshes do."""
     points = shape.points(shape.meshes)
     return [len(points), *(round(float(x), 3) for x in points.mean(0)), *(round(float(x), 3) for x in shapes.box(points).ravel())]
+
+
+def _bring_shapes(context, root, coll, file):
+    """Makes the shapes of the model's file that aren't in the scene: the first time all of them, later those that the user has
+    deleted. Each body hangs on its part."""
+    there = {}
+    for obj in sorted((o for o in exporter._model_objects(root) if "blur_shape" in o), key=lambda o: coll in o.users_collection[:]):
+        if there.setdefault(str(obj["blur_shape"]), obj) is not obj:
+            bpy.data.objects.remove(obj)            # it came along with a wheel of the donor: the car has its own
+    if file.solid and file.solid <= set(_shapes_there(root, file)):
+        return
+    made, _notes = importer.import_collision(file.data, file.elements, root.name, coll, root, parts_of(root)[0])
+    if made is None:
+        raise DonorError(f"{os.path.basename(file.path)} has no collision shapes")
+    home = next((c for obj in there.values() for c in obj.users_collection if c != coll), None)
+    for body in [o for o in made.objects if "." not in str(o["blur_shape"])]:
+        new = [body, *body.children]
+        old = [obj for number, obj in there.items() if number.split(".")[0] == str(body["blur_shape"])]
+        keeps = any(obj.type == "MESH" and len(obj.data.vertices) for obj in old)
+        for obj in new if keeps else old:
+            for child in obj.children:
+                if "blur_shape" not in child:       # a shape of the user's own
+                    _hang(child, body)
+            bpy.data.objects.remove(obj)
+        if not keeps and home is not None:
+            for obj in new:
+                home.objects.link(obj)
+    if home is not None:
+        bpy.data.collections.remove(made)
+    else:
+        importer._exclude(context, made)
 
 
 def _shapes_there(root, file):
@@ -778,7 +810,7 @@ def _reshape(root, obj, corners, triangles):
         bpy.data.meshes.remove(old)
 
 
-def _new_hull(root, part, corners, triangles):
+def _new_hull(root, part, home, corners, triangles):
     name = f"COL {animation.part_name(part)} hull"
     back = np.array(_world(part).inverted_safe() @ _world(root), float)
     mesh = bpy.data.meshes.new(name)
@@ -786,11 +818,9 @@ def _new_hull(root, part, corners, triangles):
     mesh.materials.append(importer._surface_material("Default"))
     obj = bpy.data.objects.new(name, mesh)
     obj["blur_collision"], obj["blur_fitted"] = "hull", True
-    obj.display_type = "WIRE"
-    for coll in part.users_collection:
-        coll.objects.link(obj)
+    obj.show_wire = True
+    home.objects.link(obj)
     obj.parent = part
-    return obj
 
 
 def _shadows(root, coll, file, everything, own, context):
@@ -840,8 +870,12 @@ def check(context, root):
         except DonorError as e:
             return [("ERROR", str(e), None)]
         found += _about_wheels(shape, taken, donor)
+        lacking = [donor.elements[n].name for n in sorted(donor.solid - set(_shapes_there(root, donor)))]
         if not str(root.get("blur_shapes", "")):
             found.append(("ERROR", "The car still bumps into things with the donor's shape: click Generate Collision", None))
+        elif lacking:
+            found.append(("ERROR", f"{len(lacking)} collision shape(s) were deleted ({', '.join(lacking[:3])}{'…' if len(lacking) > 3 else ''}), so "
+                          "things go through the car there: click Generate Collision to make them again", None))
         elif "blur_generated" in root and list(root["blur_generated"]) != _state(shape):
             found.append(("INFO", "The car has changed since its collision was made: click Generate Collision again", None))
         dark = [o.name for o in shape.meshes if "blur_parts" not in o and light.lacks_light(o)]

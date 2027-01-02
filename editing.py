@@ -14,7 +14,7 @@ from bpy.props import BoolProperty, EnumProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 from mathutils import Matrix, Vector
 
-from . import animation, donor, exporter, importer, materials, shapes, wheels
+from . import animation, camera, donor, exporter, importer, lamps, materials, shapes, wheels
 from .blur import collision, names, parts
 from .blur import model as blurmodel
 
@@ -378,6 +378,145 @@ class BLUR_OT_make_wheels(_OnCar, bpy.types.Operator, ImportHelper):
                        + ", ".join(f"{field} {value}" for _t, field, value in numbers)]
 
 
+# ---- for a car that is there, with a donor or without -----------------------------------------------
+
+class _OnOneCar:
+    """For what works on the one model that is meant."""
+
+    @classmethod
+    def poll(cls, context):
+        if context.mode != "OBJECT":
+            cls.poll_message_set("Only in Object Mode")
+            return False
+        if len(model_roots(context)) != 1:
+            cls.poll_message_set("Click a part of the car that you mean")
+            return False
+        return True
+
+
+class BLUR_OT_close_wheels(_OnOneCar, bpy.types.Operator):
+    """At speed the game takes the spokes and the lip away. Where the ring in a tyre ends too soon, one looks between the two then. This
+    joins the rings to their tyres, on a car whose wheels are divided already. Make Wheels does it by itself"""
+
+    bl_idname = "scene.blur_close_wheels"
+    bl_label = "Close Wheel Gaps"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        root = model_roots(context)[0]
+        try:
+            lines = wheels.close(root)
+        except donor.DonorError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        for line in lines:
+            self.report({"INFO"}, line)
+        _found["model"], _found["lines"] = root.name, [("CHECKMARK", line, "") for line in lines]
+        return {"FINISHED"}
+
+
+# ---- the camera behind the car --------------------------------------------------------------------
+
+class BLUR_OT_add_chase_camera(_OnOneCar, bpy.types.Operator):
+    """Put a camera behind the car, where the game has it in most of its cars, and look through it. Then move it until you like what
+    you see: it stays in the middle and looks straight ahead, as in the game"""
+
+    bl_idname = "scene.blur_add_chase_camera"
+    bl_label = "Add Chase Camera"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        root = model_roots(context)[0]
+        camera.look_through(context, camera.of(root) or camera.add(context, root))
+        return {"FINISHED"}
+
+
+class BLUR_OT_camera_numbers(_OnOneCar, bpy.types.Operator):
+    """Work out the numbers of the camera for the data of the car. They are in the clipboard then, and in a text of this file"""
+
+    bl_idname = "scene.blur_camera_numbers"
+    bl_label = "Generate Camera Numbers"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        root = model_roots(context)[0]
+        try:
+            lines, said = camera.generate(root)
+        except donor.DonorError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        context.window_manager.clipboard = "\n".join(lines) + "\n"
+        name = f"{root.name} camera"
+        note = bpy.data.texts.get(name) or bpy.data.texts.new(name)
+        note.clear()
+        note.write("Write these numbers into the data of the car, in 26Viewer: <car>.bin, AmaxChaseParam.\n\n" + "\n".join(lines) + "\n")
+        said.append(f"{', '.join(line.strip() for line in lines)}. Copied, and in the text \"{name}\"")
+        for line in said:
+            self.report({"INFO"}, line)
+        _found["model"], _found["lines"] = root.name, [("CHECKMARK", line, "") for line in said]
+        return {"FINISHED"}
+
+
+# ---- the lights in the cabin, which the plugin BlurAddOns makes -----------------------------------
+
+class BLUR_OT_add_cabin_light(_OnOneCar, bpy.types.Operator):
+    """Put a light into the cabin, for the plugin BlurAddOns: the plain game has none. It hangs at the selected lamp (e_CabinLight_...), or else
+    at the 3D cursor. Then move and turn it as you like"""
+
+    bl_idname = "scene.blur_add_cabin_light"
+    bl_label = "Add Cabin Light"
+    bl_options = {"REGISTER", "UNDO"}
+
+    name: StringProperty(name="Name", default="Reading", description="What the light is called in BlurAddOns.json and in scripts: car.light(\"Reading\"). "
+                         "Its lamp in the model is the part e_CabinLight_Reading")
+
+    def invoke(self, context, event):
+        lamp = lamps.lamp_at(context.active_object)
+        if lamp is not None:
+            self.name = lamp[0]
+            return self.execute(context)
+        return context.window_manager.invoke_props_dialog(self, width=380)
+
+    def execute(self, context):
+        root, name = model_roots(context)[0], " ".join(self.name.replace("_", " ").split())
+        if not name:
+            self.report({"ERROR"}, "The light needs a name")
+            return {"CANCELLED"}
+        there = lamps.called(root, name)
+        lamp = lamps.lamp_at(context.active_object, name)
+        place = lamp[1] if lamp is not None else context.scene.cursor.location
+        lamps.show(context, there or lamps.add(context, root, name, place))
+        self.report({"INFO"}, f"{name}: move it with G, turn it with R")
+        return {"FINISHED"}
+
+
+class BLUR_OT_cabin_lights(_OnOneCar, bpy.types.Operator):
+    """Write down what the file BlurAddOns.json says about these lights. The lines are in the clipboard then, and in a text of this file"""
+
+    bl_idname = "scene.blur_cabin_lights"
+    bl_label = "Generate Light Settings"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        root = model_roots(context)[0]
+        try:
+            lines, said = lamps.generate(root)
+        except donor.DonorError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        context.window_manager.clipboard = "\n".join(lines) + "\n"
+        name = f"{root.name} cabin lights"
+        note = bpy.data.texts.get(name) or bpy.data.texts.new(name)
+        note.clear()
+        note.write("Put these lines into the group \"lights\" of BlurAddOns.json in the add-on. The plugin BlurAddOns makes these lights: the plain game has none.\n\n"
+                   + "\n".join(lines) + "\n")
+        said.append(f"{len(lines) - 2} cabin light(s): copied, and in the text \"{name}\"")
+        for line in said:
+            self.report({"INFO"}, line)
+        _found["model"], _found["lines"] = root.name, [("CHECKMARK", line, "") for line in said]
+        return {"FINISHED"}
+
+
 # ---- the check ------------------------------------------------------------------------------------
 
 def check(context, root):
@@ -585,7 +724,58 @@ class BLUR_PT_car(_Side, bpy.types.Panel):
         row = column.row(align=True)
         row.operator_context = "INVOKE_DEFAULT"
         row.operator(BLUR_OT_make_wheels.bl_idname, text="Make Wheels…", icon="MESH_TORUS")
+        column.operator(BLUR_OT_close_wheels.bl_idname, icon="MESH_CIRCLE")
         column.operator(BLUR_OT_bake_light.bl_idname, icon="LIGHT_SUN")
+
+
+class BLUR_PT_camera(_Side, bpy.types.Panel):
+    bl_label = "Chase Camera"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout, roots = self.layout, model_roots(context)
+        layout.use_property_split, layout.use_property_decorate = True, False
+        there = camera.of(roots[0]) if len(roots) == 1 else None
+        if there is None:
+            layout.operator(BLUR_OT_add_chase_camera.bl_idname, icon="OUTLINER_OB_CAMERA")
+            return
+        column = layout.column(align=True)
+        for name in ("distance", "height", "tilt", "fov"):
+            column.prop(there.blur_chase_view, name)
+        column = layout.column(align=True)
+        column.operator(BLUR_OT_add_chase_camera.bl_idname, text="Look Through It", icon="VIEW_CAMERA")
+        column.operator(BLUR_OT_camera_numbers.bl_idname, icon="COPYDOWN")
+
+
+class BLUR_PT_cabin(_Side, bpy.types.Panel):
+    bl_label = "Cabin Lights (BlurAddOns)"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout, roots = self.layout, model_roots(context)
+        layout.operator_context = "INVOKE_DEFAULT"
+        column = layout.column(align=True)
+        column.scale_y = 0.8
+        column.label(text="A function of the plugin,", icon="PLUGIN")
+        column.label(text="not of the game", icon="BLANK1")
+        layout.operator(BLUR_OT_add_cabin_light.bl_idname, icon="LIGHT_SPOT")
+        lights = lamps.of(roots[0]) if len(roots) == 1 else []
+        if not lights:
+            return
+        column = layout.column(align=True)
+        for light in lights:
+            column.operator(BLUR_OT_show_object.bl_idname, text=str(light[lamps.MARK]), icon="LIGHT_SPOT",
+                            depress=light == context.active_object).name = light.name
+        light = context.active_object
+        if light in lights:
+            layout.use_property_split, layout.use_property_decorate = True, False
+            column = layout.column(align=True)
+            column.prop(light, f'["{lamps.MARK}"]', text="Name")
+            column.prop(light.data, "spot_size", text="Angle")
+            column.prop(light.blur_cabin_light_view, "reach")
+            column.prop(light.data, "color", text="Color")
+            column.prop(light.blur_cabin_light_view, "intensity")
+        layout.operator(BLUR_OT_cabin_lights.bl_idname, icon="COPYDOWN")
 
 
 class BLUR_PT_check(_Side, bpy.types.Panel):
@@ -640,5 +830,6 @@ class BLUR_PT_part(_Side, bpy.types.Panel):
             column.operator("material.blur_set_effect", text=effect.rsplit(".", 1)[0] or "Choose...", icon="MATERIAL")
 
 
-CLASSES = (donor.BLUR_PG_car, BLUR_OT_add_missing, BLUR_OT_generate_collision, BLUR_OT_make_wheels, BLUR_OT_bake_light, BLUR_OT_new_part, BLUR_OT_rename_part, BLUR_OT_set_pivot, BLUR_OT_add_collision, BLUR_OT_check_model,
-           BLUR_OT_show_object, BLUR_PT_model, BLUR_PT_car, BLUR_PT_check, BLUR_PT_part)
+CLASSES = (donor.BLUR_PG_car, camera.BLUR_PG_chase, lamps.BLUR_PG_cabin_light, BLUR_OT_add_chase_camera, BLUR_OT_camera_numbers, BLUR_OT_add_cabin_light,
+           BLUR_OT_cabin_lights, BLUR_OT_add_missing, BLUR_OT_generate_collision, BLUR_OT_make_wheels, BLUR_OT_close_wheels, BLUR_OT_bake_light, BLUR_OT_new_part, BLUR_OT_rename_part, BLUR_OT_set_pivot, BLUR_OT_add_collision, BLUR_OT_check_model,
+           BLUR_OT_show_object, BLUR_PT_model, BLUR_PT_car, BLUR_PT_camera, BLUR_PT_cabin, BLUR_PT_check, BLUR_PT_part)
